@@ -16,6 +16,9 @@ export type Metrics = {
   unitsSold: number | null; gmv: number | null; gpm: number | null; aov: number | null; female: number | null;
   ages: Record<string, number> | null; locations: Share[] | null; categories: Share[] | null;
   brandCount: number | null; brands: string[]; castFee: number | null; products: number | null; topVideos: Video[];
+  /** Chỉ hiển thị và lọc, chưa vào điểm. ecViews: view TB video gắn giỏ (30 ngày, toàn sàn). ctr = click ÷ hiển thị sản phẩm,
+   *  cr = đơn trực tiếp ÷ click, đo trên video KOC gắn sản phẩm shop UpBase; null khi chưa đủ mẫu (SELL_MIN). clicks: cỡ mẫu. */
+  ecViews?: number | null; ctr?: number | null; cr?: number | null; clicks?: number | null;
   /** Nguồn từng số (kho / Danh bạ / Lark / Booker nhập) và ngày, để hiện cạnh con số. */
   src?: Partial<Record<MetricField, MetricSrc>>;
 };

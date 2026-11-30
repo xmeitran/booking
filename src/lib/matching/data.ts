@@ -6,7 +6,7 @@ import { db } from '../db';
 import { brandKey } from '../booking/listing';
 import { profileInsights, USD_VND } from '../koc/kocInsights';
 import type { Benchmark, Context, History, MetricField, Metrics, MetricSrc, PastBooking, Share, Subject, Video } from './engine';
-import { CHANNEL_PLATFORMS, CHANNELS, parseNeeds, parseRules, parseSlots, type Channel, type KocMetrics, type MetricKey, type Outcome } from './spec';
+import { CHANNEL_PLATFORMS, CHANNELS, parseNeeds, parseRules, parseSlots, SELL_MIN, type Channel, type KocMetrics, type MetricKey, type Outcome } from './spec';
 
 // ponytail: pool từ kho giới hạn theo GMV / follower sau khi lọc ngành và follower tối thiểu; nâng khi kho đủ sạch và cần rộng hơn.
 export const POOL_CAP = 3000;
@@ -87,8 +87,17 @@ export function metricsFromWarehouse(w: WarehouseCreator): Metrics {
     followers: w.followers, medianViews: w.medianViews, er: w.er, videos30: w.videos30, ecVideos: w.ecVideos, unitsSold: w.unitsSold,
     gmv: w.gmv, gpm: w.gpm, aov: w.aov, female: w.female, ages: (w.ages as Record<string, number> | null) ?? null,
     locations: shares(w.locations), categories: shares(w.categories), brandCount: w.brandCount, brands: w.brands, castFee: w.castFee,
-    products: w.products, topVideos: (Array.isArray(w.topVideos) ? w.topVideos : []) as Video[],
+    products: w.products, topVideos: (Array.isArray(w.topVideos) ? w.topVideos : []) as Video[], ecViews: w.ecViews,
   };
+}
+
+/** CTR, CR trên sản phẩm shop UpBase từ CreatorMetric "videos" (m = video, view, GMV, SP bán, hiển thị SP, click SP, đơn trực tiếp). */
+function withSell(m: Metrics | null, v: number[] | undefined): Metrics | null {
+  if (!v || v.length < 7) return m;
+  const [imp, clicks, orders] = v.slice(4);
+  if (!clicks) return m;
+  const enough = imp >= SELL_MIN.impressions && clicks >= SELL_MIN.clicks;
+  return { ...(m ?? { ...EMPTY, source: 'Kho dữ liệu' }), clicks, ctr: enough ? clicks / imp : null, cr: enough ? orders / clicks : null };
 }
 
 /** Video nổi bật lấy thẳng từ kho khi hiện (ứng viên không lưu video). Khoá `platform|handle`. */
@@ -107,6 +116,7 @@ export function metricsFromKoc(k: KocRow): Metrics | null {
     ...EMPTY, source: 'TikTok Shop (Danh bạ)', at: k.statsAt.toISOString(), followers: k.followers, medianViews: k.avgViews, er: p.engagement,
     unitsSold: k.unitsSold, gmv: p.gmvExactVnd, gpm: k.gpmUsd == null ? null : k.gpmUsd * USD_VND, aov: p.aovMid, female: p.female, ages,
     locations: p.locations.length ? p.locations : null, categories: p.categories.length ? p.categories : null, brandCount: p.brandCount,
+    ecViews: k.avgViews,
   };
 }
 const EMPTY: Metrics = {
@@ -230,7 +240,12 @@ export async function loadSubjects(ctx: Context, handles?: string[]): Promise<Su
   const keys = [...new Set([...dir.keys(), ...whBy.keys()])];
   // Booking Lark ghi theo ID kênh TikTok chính của KOC.
   const historyKey = (key: string) => dir.get(key)?.koc.handle ?? key.split('|')[1];
-  const hist = await loadHistories([...new Set(keys.map(historyKey))], [...new Set([...dir.values()].map((d) => d.koc.id))]);
+  const tiktok = keys.filter((k) => k.startsWith('TikTok|')).map((k) => k.slice(7));
+  const [hist, sells] = await Promise.all([
+    loadHistories([...new Set(keys.map(historyKey))], [...new Set([...dir.values()].map((d) => d.koc.id))]),
+    tiktok.length ? db.creatorMetric.findMany({ where: { source: 'videos', handle: { in: tiktok } }, select: { handle: true, m: true } }) : [],
+  ]);
+  const sell = new Map(sells.map((x) => [x.handle, x.m]));
   return keys.map((key) => {
     const d = dir.get(key);
     const w = whBy.get(key);
@@ -239,7 +254,8 @@ export async function loadSubjects(ctx: Context, handles?: string[]): Promise<Su
     return {
       platform, handle, name: k?.nickname ?? k?.name ?? w?.nickname ?? handle, kocId: k?.id ?? null, avatarUrl: k?.avatarUrl ?? w?.avatarUrl ?? null,
       kl: k?.kl ?? k?.klAuto ?? null, niche: k?.niche ?? null, blacklisted: k?.blacklisted ?? false, blacklistReason: k?.blacklistReason ?? null,
-      rateCard: k?.rateCard ?? null, metrics: mergeMetrics(w ? metricsFromWarehouse(w) : k ? metricsFromKoc(k) : null, k?.metrics),
+      rateCard: k?.rateCard ?? null,
+      metrics: withSell(mergeMetrics(w ? metricsFromWarehouse(w) : k ? metricsFromKoc(k) : null, k?.metrics), platform === 'TikTok' ? sell.get(handle) : undefined),
       history: hist(historyKey(key), k?.id ?? null), kwHits: w ? keywordHits(w, ctx.keywords) : [],
     };
   });

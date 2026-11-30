@@ -5,6 +5,7 @@ import { isPayIssue, PIPELINE, PIPELINE_TONE } from '@/lib/booking/bookings';
 import { db } from '@/lib/db';
 import { fmtDate, fmtNum, fmtShort, fmtVnd } from '@/lib/format';
 import { FEE_DIVISOR } from '@/lib/koc/kocInsights';
+import type { DwhResult } from '@/lib/warehouse/bookingResults';
 import { guard } from '@/lib/auth/scope';
 import { requireUser } from '@/lib/auth/session';
 
@@ -21,6 +22,7 @@ export default async function BookingDetail({ params }: { params: Promise<{ id: 
   const b = await db.booking.findUnique({ where: { id } });
   if (!b) notFound();
   const x = b.extra as Extra;
+  const tk = b.dwh as DwhResult | null;
   const koc = b.channel ? await db.koc.findFirst({ where: { platform: 'TikTok', handle: b.channel.toLowerCase() } }) : null;
   const stage = b.pipeline ? PIPELINE.indexOf(b.pipeline) : -1;
 
@@ -123,6 +125,18 @@ export default async function BookingDetail({ params }: { params: Promise<{ id: 
             <Stat label="View 30 ngày" value={fmtShort(num(x.views30))} />
             <Stat label="GMV 30 ngày" value={fmtShort(num(x.gmv30))} sub={num(x.orders30) != null ? `${fmtNum(num(x.orders30))} đơn` : undefined} />
           </div>
+          {tk && (
+            <>
+              <h4 className="mb-2 text-xs font-semibold text-ink-2">Số TikTok (DWH) · 30 ngày sau air{tk.days < 30 ? ` · mới ${tk.days} ngày` : ''}</h4>
+              {tk.rows ? (
+                <div className="mb-3 grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
+                  <Stat label="View" value={fmtShort(tk.views)} />
+                  <Stat label="GMV" value={fmtShort(tk.gmv)} sub={`${fmtNum(tk.orders)} đơn trực tiếp`} />
+                  <Stat label="ROI (GMV ÷ chi phí)" value={b.cost ? `${(tk.gmv / b.cost).toFixed(2).replace('.', ',')} lần` : '—'} />
+                </div>
+              ) : <p className="mb-3 text-[13px] text-ink-3">DWH chưa có số của video trong link air (video không gắn sản phẩm shop UpBase, hoặc kho chưa ghi nhận).</p>}
+            </>
+          )}
           <Info rows={[
             ['Link air', b.linkAir],
             ['Ngày air thật', fmtDate(b.airDate)],

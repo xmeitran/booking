@@ -119,13 +119,14 @@ export type BookingRow = {
   code: string; brand: string | null; store: string | null; pipeline: string | null; planMonth: string | null;
   airDate: Date | null; cost: number | null; linkAir: string | null; channel: string | null;
   extra: { product?: string | null; format?: string | null; kl?: string | null; views30?: string | null; gmv30?: string | null; accountType?: string | null };
+  dwh?: unknown; // kết quả 30 ngày sau air từ DWH (warehouse/bookingResults.ts)
 };
 
 /** Booking trên Lark của các kênh (so khớp không phân biệt hoa thường), mới nhất trước. */
 export async function bookingsOf(handles: string[]) {
   if (!handles.length) return new Map<string, BookingRow[]>();
   const rows = await db.$queryRaw<BookingRow[]>`
-    select code, brand, store, pipeline, "planMonth", "airDate", cost, "linkAir", channel, extra
+    select code, brand, store, pipeline, "planMonth", "airDate", cost, "linkAir", channel, extra, dwh
     from "Booking" where lower(channel) = any(${handles})
     order by coalesce("airDate", "planAirDate", "larkUpdatedAt") desc`;
   const out = new Map<string, BookingRow[]>();

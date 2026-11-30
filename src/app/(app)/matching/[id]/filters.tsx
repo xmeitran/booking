@@ -7,7 +7,7 @@ import { fmtNum } from '@/lib/format';
 import { KL_LEVELS, koLabel, STAGE_ORDER, STAGES } from '@/lib/matching/spec';
 
 export const FILTER_KEYS = [
-  'q', 'stage', 'code', 'src', 'sort', 'fmin', 'fmax', 'vmin', 'ermin', 'gmv', 'ecv', 'cat', 'female', 'age', 'agemin', 'loc',
+  'q', 'stage', 'code', 'src', 'sort', 'fmin', 'fmax', 'vmin', 'ermin', 'gmv', 'ecv', 'ecvmin', 'ctrmin', 'crmin', 'cat', 'female', 'age', 'agemin', 'loc',
   'kl', 'niche', 'booked', 'kw', 'done', 'smin', 'warn',
 ] as const;
 export type FilterKey = (typeof FILTER_KEYS)[number];
@@ -25,7 +25,7 @@ const AGE: Record<string, [Prisma.Sql, string]> = {
 };
 export const SORTS: [string, string][] = [
   ['', 'Điểm cao trước'], ['followers', 'Follower nhiều trước'], ['views', 'View cao trước'], ['gmv', 'GMV cao trước'], ['er', 'Tương tác cao trước'],
-  ['female', '% nữ cao trước'], ['price', 'Giá thấp trước'], ['fit', 'Tone khớp brand trước'],
+  ['female', '% nữ cao trước'], ['ctr', 'CTR cao trước'], ['cr', 'CR cao trước'], ['price', 'Giá thấp trước'], ['fit', 'Tone khớp brand trước'],
 ];
 
 /** Điều kiện SQL của bộ lọc (thêm vào điều kiện đợt). KOC chưa có số liệu nào đó thì không hiện khi lọc theo số đó. */
@@ -47,6 +47,9 @@ export function filterSql(f: Filters): Prisma.Sql[] {
   const g = f.gmv && GMV[f.gmv];
   if (g) c.push(f.gmv === 'none' ? Prisma.sql`coalesce(${m('gmv')}, 0) = 0` : Prisma.sql`${m('gmv')} > 0 and ${m('gmv')} >= ${g[0] ?? 0} and (${g[1]}::float is null or ${m('gmv')} < ${g[1]})`);
   if (f.ecv === 'yes') c.push(Prisma.sql`${m('ecVideos')} > 0`);
+  if (num(f.ecvmin) != null) c.push(Prisma.sql`${m('ecViews')} >= ${num(f.ecvmin)}`);
+  if (num(f.ctrmin) != null) c.push(Prisma.sql`${m('ctr')} >= ${num(f.ctrmin)! / 100}`);
+  if (num(f.crmin) != null) c.push(Prisma.sql`${m('cr')} >= ${num(f.crmin)! / 100}`);
   if (f.cat) c.push(Prisma.sql`data->'metrics'->'categories'->0->>'name' = ${f.cat}`);
   if (num(f.female) != null) c.push(Prisma.sql`${m('female')} >= ${num(f.female)! / 100}`);
   if (f.age && AGE[f.age]) c.push(Prisma.sql`jsonb_typeof(data->'metrics'->'ages') = 'object' and ${AGE[f.age][0]} >= ${(num(f.agemin) ?? 50) / 100}`);
@@ -72,6 +75,8 @@ export function orderSql(sort?: string): Prisma.Sql {
     case 'gmv': return Prisma.sql`${m('gmv')} desc nulls last,`;
     case 'er': return Prisma.sql`${m('er')} desc nulls last,`;
     case 'female': return Prisma.sql`${m('female')} desc nulls last,`;
+    case 'ctr': return Prisma.sql`${m('ctr')} desc nulls last,`;
+    case 'cr': return Prisma.sql`${m('cr')} desc nulls last,`;
     case 'price': return Prisma.sql`(data->>'price')::float asc nulls last,`;
     case 'fit': return Prisma.sql`(manual->'A3'->>'score')::int desc nulls last,`;
     default: return Prisma.empty;
@@ -88,6 +93,9 @@ function activeLabels(f: Filters): [FilterKey[], string][] {
   if (f.ermin) out.push([['ermin'], `Tương tác từ ${f.ermin}%`]);
   if (f.gmv && GMV[f.gmv]) out.push([['gmv'], `GMV ${GMV[f.gmv][2]}`]);
   if (f.ecv) out.push([['ecv'], 'Có video gắn giỏ']);
+  if (f.ecvmin) out.push([['ecvmin'], `View video gắn giỏ từ ${short(+f.ecvmin)}`]);
+  if (f.ctrmin) out.push([['ctrmin'], `CTR từ ${f.ctrmin}%`]);
+  if (f.crmin) out.push([['crmin'], `CR từ ${f.crmin}%`]);
   if (f.cat) out.push([['cat'], `Ngành: ${f.cat}`]);
   if (f.female) out.push([['female'], `Nữ từ ${f.female}%`]);
   if (f.age && AGE[f.age]) out.push([['age', 'agemin'], `Tuổi ${AGE[f.age][1]} ≥ ${f.agemin ?? 50}%`]);
@@ -125,12 +133,13 @@ async function poolFacts(briefId: string) {
         union all select 'code', coalesce("rejectCode", knockouts->0->>'code', case when stage = 'OUT' then 'POOL' end), count(*)::int from "MatchCandidate"
           where "briefId" = ${briefId} and stage in ('KO', 'OUT', 'REJECTED') group by 2
       ) x where v is not null and v <> '' order by n desc`,
-    db.$queryRaw<{ n: number; fol: number; view: number; er: number; gmv: number; aud: number; cat: number; price: number }[]>`
+    db.$queryRaw<{ n: number; fol: number; view: number; er: number; gmv: number; aud: number; cat: number; price: number; ctr: number }[]>`
       select count(*)::int n,
         count(*) filter (where data->'metrics'->>'followers' is not null)::int fol, count(*) filter (where data->'metrics'->>'medianViews' is not null)::int view,
         count(*) filter (where data->'metrics'->>'er' is not null)::int er, count(*) filter (where (data->'metrics'->>'gmv')::float > 0)::int gmv,
         count(*) filter (where jsonb_typeof(data->'metrics'->'ages') = 'object' or data->'metrics'->>'female' is not null)::int aud,
-        count(*) filter (where jsonb_typeof(data->'metrics'->'categories') = 'array')::int cat, count(*) filter (where data->>'price' is not null)::int price
+        count(*) filter (where jsonb_typeof(data->'metrics'->'categories') = 'array')::int cat, count(*) filter (where data->>'price' is not null)::int price,
+        count(*) filter (where data->'metrics'->>'ctr' is not null)::int ctr
       from "MatchCandidate" where "briefId" = ${briefId}`,
   ]);
   const by = (k: string): Opt[] => opts.filter((o) => o.k === k).slice(0, 40).map(({ v, n }) => ({ v, n }));
@@ -224,13 +233,22 @@ export async function FilterBar({ briefId, f, step, open }: { briefId: string; f
               {[['', 'Mọi mức'], ['2', 'Từ 2%'], ['4', 'Từ 4%'], ['6', 'Từ 6%'], ['8', 'Từ 8%']].map(([v, label]) => <Chip key={label} href={h({ ermin: v })} on={(f.ermin ?? '') === v}>{label}</Chip>)}
             </Field>
 
-            <h4 className="mt-3 text-xs font-semibold text-ink-2">Bán hàng (30 ngày)</h4>
+            <h4 className="mt-3 text-xs font-semibold text-ink-2">Bán hàng</h4>
             <Field label="GMV 30 ngày">
               <Chip href={h({ gmv: '' })} on={!f.gmv}>Mọi mức</Chip>
               {Object.entries(GMV).map(([k, [, , label]]) => <Chip key={k} href={h({ gmv: k })} on={f.gmv === k}>{label}</Chip>)}
             </Field>
             <Field label="Video gắn giỏ">
               <Chip href={h({ ecv: '' })} on={!f.ecv}>Tất cả</Chip><Chip href={h({ ecv: 'yes' })} on={f.ecv === 'yes'}>Có video gắn giỏ</Chip>
+            </Field>
+            <Field label="View video gắn giỏ" hint="Lượt xem trung bình video gắn sản phẩm, 30 ngày">
+              {[['', 'Mọi mức'], ['1000', 'Từ 1K'], ['5000', 'Từ 5K'], ['20000', 'Từ 20K']].map(([v, label]) => <Chip key={label} href={h({ ecvmin: v })} on={(f.ecvmin ?? '') === v}>{label}</Chip>)}
+            </Field>
+            <Field label="CTR sản phẩm" hint="Click ÷ lượt hiển thị sản phẩm, trên video KOC gắn sản phẩm shop UpBase">
+              {[['', 'Mọi mức'], ['3', 'Từ 3%'], ['4', 'Từ 4%'], ['6', 'Từ 6%']].map(([v, label]) => <Chip key={label} href={h({ ctrmin: v })} on={(f.ctrmin ?? '') === v}>{label}</Chip>)}
+            </Field>
+            <Field label="CR (đơn ÷ click)" hint="Đơn đặt ngay từ video ÷ click sản phẩm, trên video KOC gắn sản phẩm shop UpBase">
+              {[['', 'Mọi mức'], ['1', 'Từ 1%'], ['2', 'Từ 2%'], ['3', 'Từ 3%']].map(([v, label]) => <Chip key={label} href={h({ crmin: v })} on={(f.crmin ?? '') === v}>{label}</Chip>)}
             </Field>
             <Field label="Ngành bán chính" hint="Ngành chiếm GMV nhiều nhất của kênh">
               <Pick f={f} step={step} k="cat" opts={facts.cat} all="Mọi ngành" />
@@ -286,7 +304,7 @@ export async function FilterBar({ briefId, f, step, open }: { briefId: string; f
         </div>
         <p className="border-t border-line px-3 py-2 text-2xs text-ink-3">
           Số liệu có trong {fmtNum(cov.n)} KOC của đợt: follower {pct(cov.fol, cov.n)} · view {pct(cov.view, cov.n)} · tương tác {pct(cov.er, cov.n)} · có bán hàng {pct(cov.gmv, cov.n)} ·
-          {' '}chân dung follower {pct(cov.aud, cov.n)} · ngành {pct(cov.cat, cov.n)} · giá {pct(cov.price, cov.n)}. Lọc theo số nào thì KOC chưa có số đó không hiện.
+          {' '}chân dung follower {pct(cov.aud, cov.n)} · ngành {pct(cov.cat, cov.n)} · giá {pct(cov.price, cov.n)} · CTR/CR {pct(cov.ctr, cov.n)}. Lọc theo số nào thì KOC chưa có số đó không hiện.
         </p>
       </details>
     </div>

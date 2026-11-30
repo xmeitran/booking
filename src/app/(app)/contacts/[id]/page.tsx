@@ -12,6 +12,7 @@ import { can, requireUser } from '@/lib/auth/session';
 import { addNote, closeFollowUp, mergeKoc } from '../actions';
 import { ALL_BRANDS_SCOPE, isCoop, legalProfilesOf, reviewSummary, VERDICTS, type LegalType } from '@/lib/koc/kocDirectory';
 import { LegalDialog, LegalSection } from './legal';
+import { airResult, roiOf } from '@/lib/warehouse/bookingResults';
 import { koLabel, METRIC_INPUTS, STAGES, STALE_DAYS, type KocMetrics, type Stage } from '@/lib/matching/spec';
 
 
@@ -291,7 +292,7 @@ export default async function KocPage({ params, searchParams }: { params: Promis
             </div>
             <div className="overflow-x-auto">
               <table className="tbl">
-                <thead><tr><th>Mã BO</th><th>Brand</th><th>Hình thức</th><th>Ngày air</th><th className="text-right">Chi phí</th><th className="text-right">View / GMV 30 ngày</th><th>Pipeline</th></tr></thead>
+                <thead><tr><th>Mã BO</th><th>Brand</th><th>Hình thức</th><th>Ngày air</th><th className="text-right">Chi phí</th><th className="text-right">View / GMV 30 ngày</th><th className="text-right">ROI</th><th>Pipeline</th></tr></thead>
                 <tbody>
                   {bookings.slice(0, 30).map((b) => (
                     <tr key={b.code}>
@@ -300,7 +301,13 @@ export default async function KocPage({ params, searchParams }: { params: Promis
                       <td className="text-xs">{b.extra?.format ?? '—'}</td>
                       <td className="whitespace-nowrap">{b.linkAir?.startsWith('http') ? <a href={b.linkAir} target="_blank" rel="noreferrer" className="link">{fmtDate(b.airDate)}</a> : fmtDate(b.airDate)}</td>
                       <td className="text-right">{fmtNum(b.cost)}</td>
-                      <td className="text-right text-xs">{fmtShort(Number(b.extra?.views30) || null)} · {fmtShort(Number(b.extra?.gmv30) || null)}</td>
+                      {(() => {
+                        const r = airResult(b), roi = roiOf(r.gmv, b.cost);
+                        return <>
+                          <td className="text-right text-xs">{fmtShort(r.views)} · {fmtShort(r.gmv)}{r.views != null || r.gmv != null ? <div className="text-2xs text-ink-3">{r.src}</div> : null}</td>
+                          <td className="text-right text-xs tabular-nums">{roi == null ? '—' : `${roi.toFixed(2).replace('.', ',')} lần`}</td>
+                        </>;
+                      })()}
                       <td>{b.pipeline ?? '—'}</td>
                     </tr>
                   ))}

@@ -6,6 +6,7 @@
 import { Prisma } from '@prisma/client';
 import { db } from '../db';
 import { configured } from '../integrations';
+import { refreshBookingResults } from '../warehouse/bookingResults';
 import { warehouseQuery } from '../warehouse/query';
 
 // agg 'max': khi gộp nhiều shop / nhiều creator thì lấy số lớn nhất thay vì cộng (follower, view trung bình...).
@@ -75,13 +76,17 @@ export const WAREHOUSE: Source[] = [
     metrics: [
       { label: 'Video', hint: 'Số video khác nhau gắn sản phẩm của shop' }, { label: 'Lượt xem', hint: 'Cộng lượt xem từng ngày của các video' },
       { label: 'GMV', money: true, hint: 'GMV trực tiếp + gián tiếp TikTok tính cho video' }, { label: 'Sản phẩm bán', hint: 'Sản phẩm bán trực tiếp + gián tiếp từ video' },
+      // CTR = click ÷ hiển thị, CR = đơn ÷ click (Creator matching đọc m[4..6], src/lib/matching/data.ts withSell).
+      { label: 'Hiển thị sản phẩm', hint: 'Lượt hiển thị thẻ sản phẩm trên video' }, { label: 'Click sản phẩm', hint: 'Lượt bấm vào sản phẩm từ video' },
+      { label: 'Đơn trực tiếp', hint: 'Đơn đặt ngay từ video (không gồm đơn gián tiếp)' },
     ],
     shop: { label: 'Shop' },
     wh: {
       // ponytail: ~42 triệu dòng, quét FINAL ~25 giây mỗi phần dù chia bao nhiêu; bảng lớn gấp đôi thì lọc theo khoảng ngày gần đây.
       table: 'report_public_tiktok_video_performance', user: 'creator_name', date: 't.report_date', where: "t.channel_type = 'AFFILIATE_ACCOUNTS'", parts: 3,
       // video_attributed_items_sold trong kho trống: cộng bán trực tiếp + gián tiếp cho khớp GMV attributed.
-      m: ['uniqExact(t.video_id)', 'sum(t.video_views)', 'sum(toFloat64(t.video_attributed_gmv))', 'sum(ifNull(t.video_items_sold, 0) + ifNull(t.video_indirect_items_sold, 0))'],
+      m: ['uniqExact(t.video_id)', 'sum(t.video_views)', 'sum(toFloat64(t.video_attributed_gmv))', 'sum(ifNull(t.video_items_sold, 0) + ifNull(t.video_indirect_items_sold, 0))',
+        'sum(ifNull(t.product_impressions, 0))', 'sum(ifNull(t.product_clicks, 0))', 'sum(ifNull(t.video_sku_orders, 0))'],
     },
   },
   {
@@ -212,10 +217,11 @@ export async function refreshDataSources() {
     }
   }
   await db.syncState.update({ where: { id: 'data-sources' }, data: { data } });
-  return WAREHOUSE.map((s) => {
+  const air = await refreshBookingResults().catch((e) => `Kết quả sau air: lỗi ${String(e instanceof Error ? e.message : e).slice(0, 120)}`);
+  return [...WAREHOUSE.map((s) => {
     const d = data[s.key];
     return 'error' in d ? `${s.name}: lỗi` : `${s.name}: ${d.creators.toLocaleString('vi-VN')} creator${d.lastError ? ' (lượt này lỗi, giữ số lần trước)' : ''}`;
-  }).join(' · ');
+  }), air].join(' · ');
 }
 
 // Số trong Booking.extra là chuỗi; ô gõ tay có thể lẫn chữ nên chỉ ép kiểu khi đúng dạng số.

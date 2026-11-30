@@ -9,7 +9,7 @@ import type { Finding, MetricField, Metrics, Part, ScoreResult } from '@/lib/mat
 import { topVideosOf } from '@/lib/matching/data';
 import { contentChecksFor } from '@/lib/matching/run';
 import {
-  CONFIG_GAP, CONTENT_ERRORS, CRIT_INPUTS, criterion, DECISIONS, GROUP_LABEL, KL_LEVELS, KO, koLabel, METRIC_INPUTS, parseRules, REQUIRED_MANUAL, STALE_DAYS,
+  CONFIG_GAP, CONTENT_ERRORS, CRIT_INPUTS, criterion, DECISIONS, GROUP_LABEL, KL_LEVELS, KO, koLabel, METRIC_INPUTS, parseRules, REQUIRED_MANUAL, SELL_MIN, STALE_DAYS,
   type Declare, type KocMetrics, type Manual, type MetricKey, type Outcome,
 } from '@/lib/matching/spec';
 import { can, type Me } from '@/lib/auth/session';
@@ -109,8 +109,12 @@ function Detail({ c, d, s, brief, me, go, sub, hidden }: P & { d: CandData; s: S
                 ['Video gắn giỏ 30 ngày', fmtNum(m.ecVideos), 'ecVideos'], ['Sản phẩm bán 30 ngày', fmtNum(m.unitsSold), 'unitsSold'], ['GMV 30 ngày', fmtVnd(m.gmv), 'gmv'],
                 ['Giá trị 1 đơn', fmtVnd(m.aov), 'aov'], ['Follower nữ', fmtPct(m.female), 'female'], ['18–24 · 25–34 tuổi', m.ages ? `${fmtPct(m.ages['18-24'])} · ${fmtPct(m.ages['25-34'])}` : '—', 'ages'],
                 ['Giá tham khảo', d.price ? `${fmtVnd(d.price)} (${d.priceSource})` : '—', null], ['Đã book với UpBase', `${d.bookings ?? 0} lần`, null], ['Tỉnh nhiều follower', m.locations?.[0] ? `${m.locations[0].name} ${fmtPct(m.locations[0].share, 0)}` : '—', 'locations'],
+                ['View TB video gắn giỏ', fmtNum(m.ecViews), null],
+                ['CTR sản phẩm', m.ctr != null ? fmtPct(m.ctr) : m.clicks ? 'Chưa đủ mẫu' : '—', null],
+                ['CR (đơn ÷ click)', m.cr != null ? fmtPct(m.cr) : m.clicks ? 'Chưa đủ mẫu' : '—', null],
               ] as const).map(([k, v, f]) => <div key={k}><dt className="text-xs text-ink-3">{k}</dt><dd className="tabular-nums">{v}{f && <SrcTag m={m} f={f} />}</dd></div>)}
             </dl>
+            {m.clicks ? <p className="mt-1.5 text-2xs text-ink-3">CTR, CR đo trên video KOC gắn sản phẩm shop UpBase ({fmtNum(m.clicks)} click), cần từ {fmtNum(SELL_MIN.impressions)} lượt hiển thị và {SELL_MIN.clicks} click. Chỉ để tham khảo, chưa tính vào điểm.</p> : null}
             {d.kwHits?.length ? <p className="mt-2 text-xs text-accent">Khớp từ khoá đợt: {d.kwHits.join(', ')}</p> : null}
             {m.categories?.some((x) => x.share > 0) ? (
               <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs"><span className="text-ink-3">Cơ cấu ngành</span>

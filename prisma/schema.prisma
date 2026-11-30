@@ -141,6 +141,7 @@ model Booking {
   leader        String?
   syncVersion   Int       @default(0)
   extra         Json      // các cột phụ: sản phẩm, tệp kênh, nền tảng, KL, views/GMV 30 ngày...
+  dwh           Json?     // kết quả 30 ngày sau air từ DWH (src/lib/warehouse/bookingResults.ts); đồng bộ Lark không ghi cột này
   larkUpdatedAt DateTime  // last_modified_time của Lark, để chỉ ghi bản ghi mới/đã sửa
   syncedAt      DateTime  @updatedAt
 

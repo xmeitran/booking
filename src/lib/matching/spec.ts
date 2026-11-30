@@ -215,6 +215,8 @@ export const CRIT_INPUTS: Record<string, MetricKey[]> = {
 export const CONFIG_GAP = /^(Đợt chưa|Brand chưa|SKU chưa)|chưa có mức chuẩn|Chưa có giá/;
 /** Số Booker nhập quá số ngày này thì nhắc cập nhật. */
 export const STALE_DAYS = 30;
+/** Cỡ mẫu tối thiểu để tính CTR / CR của KOC trên sản phẩm shop UpBase (ít hơn thì một vài click làm lệch tỉ lệ). */
+export const SELL_MIN = { impressions: 1000, clicks: 30 } as const;
 export const tierOf = (total: number) => TIERS.find((t) => total >= t.min)!;
 
 /** Từ điển cấm chung (K4), cộng thêm claim cấm của brand (I-07) và từ cấm của SKU (I-16). */

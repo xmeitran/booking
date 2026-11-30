@@ -14,6 +14,7 @@ import {
   criterion, DECISIONS, KL_LEVELS, KO, koLabel, OBJECTIVE_LABEL, parseNeeds, parseRules, parseSlots, STAGE_ORDER, STAGES, STEP_PICKED, STEP_WORKING, STEPS,
   type Declare, type Outcome, type Stage,
 } from '@/lib/matching/spec';
+import { airResult } from '@/lib/warehouse/bookingResults';
 import { warehouseStatus } from '@/lib/warehouse/creatorSync';
 import { can, requireUser } from '@/lib/auth/session';
 import { approve, deleteBrief, pick, restoreCandidate, runNow, toListing, unshortlist } from '../actions';
@@ -799,31 +800,32 @@ async function AfterAir({ b, n, page, pop, listParams, sp }: Ctx) {
   const since = b.airMonth ? `${b.airMonth.slice(0, 4)}/${b.airMonth.slice(5)}` : null;
   const [jobs, bookings] = await Promise.all([
     kocIds.length ? db.job.findMany({ where: { kocId: { in: kocIds }, listingItem: { batch: { briefId: b.id } } }, select: { kocId: true, number: true, stage: true, reviewResult: true } }) : [],
-    b.brand && handles.length ? db.$queryRaw<{ h: string; code: string; airDate: Date | null; cost: number | null; extra: Record<string, unknown> }[]>`
-      select lower(channel) h, code, "airDate", cost, extra from "Booking"
+    b.brand && handles.length ? db.$queryRaw<{ h: string; code: string; airDate: Date | null; cost: number | null; extra: Record<string, unknown>; dwh: unknown }[]>`
+      select lower(channel) h, code, "airDate", cost, extra, dwh from "Booking"
       where lower(channel) = any(${handles}) and lower(regexp_replace(coalesce(brand, ''), '[^[:alnum:]]+', '', 'g')) = ${b.brand.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')}
         and (${since}::text is null or "planMonth" >= ${since})` : [],
   ]);
-  const num = (v: unknown) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
   return (
     <>
       <Todo briefId={b.id} step={7} />
       <Panel title="Kết quả sau khi air">
         <FilterBar briefId={b.id} f={sp} step={7} />
         <Summary step={7} n={n} label="KOC đã book" />
-        <p className="mb-2 text-xs text-ink-3">View, GMV lấy từ booking trên Lark cùng brand. Kết quả ghi lại được dùng cho lần chấm sau.</p>
+        <p className="mb-2 text-xs text-ink-3">View, GMV 30 ngày sau air lấy từ TikTok (DWH) theo đúng video trong link air. Booking chưa có số TikTok thì lấy số team điền trên Lark. ROI = GMV ÷ chi phí. Kết quả ghi lại được dùng cho lần chấm sau.</p>
         <div className="overflow-x-auto">
           <table className="tbl">
-            <thead><tr><th>KOC</th><th>Job / booking</th><th className="text-right">View 30 ngày</th><th className="text-right">GMV mỗi video</th><th className="text-right">Chi phí / view</th><th className="text-right">GMV / chi phí</th><th>Kết quả</th><th /></tr></thead>
+            <thead><tr><th>KOC</th><th>Job / booking</th><th className="text-right">View 30 ngày</th><th className="text-right">GMV mỗi video</th><th className="text-right">Chi phí / view</th><th className="text-right">ROI</th><th>Kết quả</th><th /></tr></thead>
             <tbody>
               {rowsWithDivider(rows, 7, 8, (c, dim) => {
                 const { d } = sd(c);
                 const on = c.stage === 'APPROVED';
                 const js = jobs.filter((j) => j.kocId === c.kocId);
                 const bs = bookings.filter((x) => x.h === c.handle);
-                const views = bs.reduce((s, x) => s + (num(x.extra?.views30) ?? 0), 0);
-                const gmv = bs.reduce((s, x) => s + (num(x.extra?.gmv30) ?? 0), 0);
+                const rs = bs.map(airResult);
+                const views = rs.reduce((s, x) => s + (x.views ?? 0), 0);
+                const gmv = rs.reduce((s, x) => s + (x.gmv ?? 0), 0);
                 const cost = bs.reduce((s, x) => s + (x.cost ?? 0), 0);
+                const srcs = [...new Set(rs.filter((x) => x.gmv != null || x.views != null).map((x) => x.src))].join(' + ');
                 const o = c.outcome as Outcome | null;
                 return (
                   <tr key={c.id} className={`align-top ${dim}`}>
@@ -831,13 +833,14 @@ async function AfterAir({ b, n, page, pop, listParams, sp }: Ctx) {
                     <td className="text-xs">
                       {js.map((j) => <div key={j.number}><Link href={`/jobs?q=${j.number}`} className="link">Job #{j.number}</Link> · {j.stage}{j.reviewResult ? ` · ${j.reviewResult}` : ''}</div>)}
                       {bs.map((x) => <div key={x.code}>{x.code} · air {fmtDate(x.airDate)}</div>)}
+                      {srcs && <div className="text-2xs text-ink-3">Số từ {srcs}{rs.some((x) => x.src === 'TikTok' && (x.days ?? 30) < 30) ? ' · chưa đủ 30 ngày' : ''}</div>}
                       {on && !js.length && !bs.length && <span className="text-ink-3">Chưa có</span>}
                       {!on && <StageChip stage={c.stage} />}
                     </td>
                     <td className="text-right tabular-nums">{views ? fmtShort(views) : '—'}</td>
                     <td className="text-right tabular-nums">{bs.length && gmv ? fmtVndShort(gmv / bs.length) : '—'}</td>
                     <td className="text-right tabular-nums">{views && cost ? fmtVnd(cost / views) : '—'}</td>
-                    <td className="text-right tabular-nums">{cost && gmv ? `${(gmv / cost).toFixed(2).replace('.', ',')} lần` : '—'}</td>
+                    <td className="text-right tabular-nums">{cost && rs.some((x) => x.gmv != null) ? `${(gmv / cost).toFixed(2).replace('.', ',')} lần` : '—'}</td>
                     <td className="text-xs">{o ? <>{o.decision ? <b>{DECISIONS[o.decision]}</b> : 'Đã ghi'}{o.kpiMet != null && ` · KPI ${o.kpiMet ? 'đạt' : 'không đạt'}`}</> : on ? <span className="text-ink-3">Chưa ghi</span> : null}</td>
                     <td className="text-right">{on && <Link href={pop(c.id, 'outcome')} scroll={false} className="btn btn-primary h-7 px-2 text-xs">Ghi kết quả</Link>}</td>
                   </tr>
