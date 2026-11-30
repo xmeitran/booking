@@ -3,8 +3,7 @@ import type { MatchBrief } from '@prisma/client';
 import { ActionForm } from '@/components/ui';
 import { CHANNELS, KL_LEVELS, OBJECTIVE_LABEL, OBJECTIVES, parseNeeds, parseSlots } from '@/lib/matching/spec';
 import { aiFillBrief, saveBrief } from './actions';
-
-type Brand = { id: string; name: string; products: { id: string; name: string; sku: string | null }[] };
+import { ProductPicker, type ProductOpt } from './ProductPicker';
 
 /** Ô "AI điền giúp": dán brief của brand, AI điền form (đợt mới thì tạo đợt rồi mở form để xem lại). */
 export function AiBriefBox({ briefId, plan }: { briefId?: string; plan?: string | null }) {
@@ -29,7 +28,7 @@ export function AiBriefBox({ briefId, plan }: { briefId?: string; plan?: string 
 }
 
 /** Form yêu cầu của đợt. Brand, sản phẩm chọn từ Danh mục. */
-export function BriefForm({ brief, brands, cancel }: { brief?: Partial<MatchBrief>; brands: Brand[]; cancel: string }) {
+export function BriefForm({ brief, brands, products, cancel }: { brief?: Partial<MatchBrief>; brands: { id: string; name: string }[]; products: ProductOpt[]; cancel: string }) {
   const slots = new Map(parseSlots(brief?.slots).map((s) => [s.kl, s]));
   const nd = parseNeeds(brief?.needs);
   const pct = (x: number | null | undefined) => (x == null ? '' : String(+(x * 100).toFixed(2)));
@@ -40,20 +39,7 @@ export function BriefForm({ brief, brands, cancel }: { brief?: Partial<MatchBrie
 
       <Part title="1. Thông tin đợt">
         <F label="Tên đợt" wide><input name="name" required defaultValue={brief?.name ?? ''} placeholder="Ziaja – Kem tay – T12/2026" className="input" /></F>
-        <F label="Brand">
-          <select name="brandId" defaultValue={brief?.brandId ?? ''} className="input">
-            <option value="">— Chọn brand —</option>
-            {brands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-          </select>
-        </F>
-        <F label="Sản phẩm">
-          <select name="productId" defaultValue={brief?.productId ?? ''} className="input">
-            <option value="">— Chọn sản phẩm —</option>
-            {brands.filter((b) => b.products.length).map((b) => (
-              <optgroup key={b.id} label={b.name}>{b.products.map((p) => <option key={p.id} value={p.id}>{p.name}{p.sku ? ` · ${p.sku}` : ''}</option>)}</optgroup>
-            ))}
-          </select>
-        </F>
+        <ProductPicker brands={brands} brandId={brief?.brandId ?? ''} productId={brief?.productId ?? ''} initial={products} />
         <F label="Kênh"><select name="channel" defaultValue={brief?.channel ?? 'TikTok'} className="input">{CHANNELS.map((c) => <option key={c}>{c}</option>)}</select></F>
         <F label="Mục tiêu"><select name="objective" defaultValue={brief?.objective ?? 'Convert'} className="input">{OBJECTIVES.map((c) => <option key={c} value={c}>{OBJECTIVE_LABEL[c]}</option>)}</select></F>
         <F label="Tháng air"><input name="airMonth" type="month" defaultValue={brief?.airMonth ?? ''} className="input" /></F>

@@ -7,6 +7,7 @@ import { Prisma } from '@prisma/client';
 import { db } from '../db';
 import { configured } from '../integrations';
 import { refreshBookingResults } from '../warehouse/bookingResults';
+import { syncShopProducts } from '../warehouse/shopProducts';
 import { warehouseQuery } from '../warehouse/query';
 
 // agg 'max': khi gộp nhiều shop / nhiều creator thì lấy số lớn nhất thay vì cộng (follower, view trung bình...).
@@ -217,11 +218,13 @@ export async function refreshDataSources() {
     }
   }
   await db.syncState.update({ where: { id: 'data-sources' }, data: { data } });
-  const air = await refreshBookingResults().catch((e) => `Kết quả sau air: lỗi ${String(e instanceof Error ? e.message : e).slice(0, 120)}`);
+  const err = (what: string) => (e: unknown) => `${what}: lỗi ${String(e instanceof Error ? e.message : e).slice(0, 120)}`;
+  const air = await refreshBookingResults().catch(err('Kết quả sau air'));
+  const products = await syncShopProducts().catch(err('Sản phẩm shop'));
   return [...WAREHOUSE.map((s) => {
     const d = data[s.key];
     return 'error' in d ? `${s.name}: lỗi` : `${s.name}: ${d.creators.toLocaleString('vi-VN')} creator${d.lastError ? ' (lượt này lỗi, giữ số lần trước)' : ''}`;
-  }), air].join(' · ');
+  }), air, products].join(' · ');
 }
 
 // Số trong Booking.extra là chuỗi; ô gõ tay có thể lẫn chữ nên chỉ ép kiểu khi đúng dạng số.

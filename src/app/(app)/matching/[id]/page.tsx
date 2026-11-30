@@ -17,7 +17,7 @@ import {
 import { airResult } from '@/lib/warehouse/bookingResults';
 import { warehouseStatus } from '@/lib/warehouse/creatorSync';
 import { can, requireUser } from '@/lib/auth/session';
-import { approve, deleteBrief, pick, restoreCandidate, runNow, toListing, unshortlist } from '../actions';
+import { approve, deleteBrief, pick, productsOf, restoreCandidate, runNow, toListing, unshortlist } from '../actions';
 import { AiBriefBox, BriefForm } from '../BriefForm';
 import { Audience, channelUrl, CpvTag, currentStep, Findings, GroupStrip, KocCell, StageChip, Stepper, TierChip, Todo, TopCategory, Total, type CandData } from '../parts';
 import { FILTER_KEYS, FilterBar, filterSql, hrefWith, orderSql, type Filters } from './filters';
@@ -57,8 +57,9 @@ export default async function BriefPage({ params, searchParams }: { params: Prom
   const base = `/matching/${id}?${new URLSearchParams([['step', String(step)], ...(sp.page ? [['page', sp.page]] : []), ...filters])}`;
   const pop = (cid: string, m: Mode) => `${base}&c=${cid}&m=${m}`;
   const listParams = new URLSearchParams([['step', String(step)], ...filters]);
-  const [brands, ai] = await Promise.all([
-    sp.edit ? db.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true, products: { select: { id: true, name: true, sku: true }, orderBy: { name: 'asc' } } } }) : [],
+  const [brands, products, ai] = await Promise.all([
+    sp.edit ? db.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true } }) : [],
+    sp.edit && b.brandId ? productsOf(b.brandId) : [],
     aiOn(),
   ]);
   const run = matchRuns.get(id);
@@ -101,7 +102,7 @@ export default async function BriefPage({ params, searchParams }: { params: Prom
       {sp.edit && (
         <Dialog title="Sửa yêu cầu của đợt" closeHref={`/matching/${id}?step=${step}`} wide>
           {ai && <div className="mb-4"><AiBriefBox briefId={b.id} plan={b.plan} /></div>}
-          <BriefForm brief={b} brands={brands} cancel={`/matching/${id}?step=${step}`} />
+          <BriefForm brief={b} brands={brands} products={products} cancel={`/matching/${id}?step=${step}`} />
           {(can(me, 'brief.deleteAny') || b.createdById === me.id) && (
             <form action={deleteBrief} className="mt-4 border-t border-line pt-4">
               <input type="hidden" name="id" value={b.id} />

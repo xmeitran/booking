@@ -17,6 +17,7 @@ import {
 } from '@/lib/matching/spec';
 import { RATING_TAGS } from '@/lib/koc/kocDirectory';
 import type { ScoreResult } from '@/lib/matching/engine';
+import type { ProductOpt } from './ProductPicker';
 import { can, requireUser, type Me } from '@/lib/auth/session';
 
 const back = (briefId: string, step: number | string, extra = '') => `/matching/${briefId}?step=${step}${extra}`;
@@ -36,6 +37,17 @@ function needsOf(fd: FormData): Needs {
 }
 
 // ---------------------------------------------------------------- Bước 1: đợt matching
+/** Sản phẩm của một brand cho ô chọn ở form đợt, xếp theo gian hàng rồi tên. */
+export async function productsOf(brandId: string): Promise<ProductOpt[]> {
+  await requireUser();
+  if (!brandId) return [];
+  const rows = await db.product.findMany({
+    where: { brandId }, orderBy: [{ store: { name: 'asc' } }, { name: 'asc' }],
+    select: { id: true, name: true, sku: true, price: true, store: { select: { name: true, platform: true } } },
+  });
+  return rows.map((p) => ({ id: p.id, name: p.name, sku: p.sku, price: p.price, store: p.store ? `${p.store.platform} · ${p.store.name}` : 'Thêm tay' }));
+}
+
 export async function saveBrief(_: string | null, fd: FormData): Promise<string | null> {
   const me = await requireUser();
   const id = str(fd, 'id');

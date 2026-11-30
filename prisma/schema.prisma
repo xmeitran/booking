@@ -464,6 +464,7 @@ model Product {
   storeId   String?
   store     Store?     @relation(fields: [storeId], references: [id], onDelete: SetNull)
   name      String
+  extId     String?    @unique // "sc:<mã sản phẩm sàn>": nhập từ shop trên DWH (src/lib/warehouse/shopProducts.ts); trống = tạo tay
   imageUrl  String?
   usp       String?
   price     Int?

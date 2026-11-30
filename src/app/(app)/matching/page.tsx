@@ -19,7 +19,7 @@ export default async function MatchingPage({ searchParams }: { searchParams: Pro
       orderBy: { updatedAt: 'desc' },
     }),
     db.matchCandidate.groupBy({ by: ['briefId', 'stage'], _count: true }),
-    sp.new ? db.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true, products: { select: { id: true, name: true, sku: true }, orderBy: { name: 'asc' } } } }) : [],
+    sp.new ? db.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true } }) : [],
     aiOn(),
   ]);
   const countOf = (briefId: string) => Object.fromEntries(counts.filter((c) => c.briefId === briefId).map((c) => [c.stage, c._count])) as Partial<Record<Stage, number>>;
@@ -75,7 +75,7 @@ export default async function MatchingPage({ searchParams }: { searchParams: Pro
         <Dialog title="Tạo đợt mới" closeHref="/matching" wide>
           {ai && <div className="mb-4"><AiBriefBox /></div>}
           <p className="mb-3 text-xs text-ink-3">{ai ? 'Hoặc tự điền:' : 'Điền yêu cầu của đợt.'} Thông tin cố định của brand (ngành, đối thủ, ngưỡng follower…) khai một lần ở Danh mục.</p>
-          <BriefForm brands={brands} cancel="/matching" />
+          <BriefForm brands={brands} products={[]} cancel="/matching" />
         </Dialog>
       )}
     </>
