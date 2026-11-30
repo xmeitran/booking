@@ -15,10 +15,11 @@ import {
 import { can, type Me } from '@/lib/auth/session';
 import { keepException, pick, rejectCandidate, restoreCandidate, saveDeclare, saveManual, saveOutcome } from '../actions';
 import { channelUrl, Findings, ScoreBreakdown, StageChip, TierChip, Total, type CandData } from '../parts';
+import { ScoreExplain } from '../ScoreExplain';
 
 /** Mỗi popup chỉ hỏi đúng việc của nó: xem chi tiết, loại, giữ lại, nhập giá, chấm điểm, ghi kết quả sau air. */
-export type Mode = 'detail' | 'reject' | 'keep' | 'price' | 'score' | 'outcome';
-const TITLE: Record<Mode, string> = { detail: 'Chi tiết KOC', reject: 'Loại KOC', keep: 'Giữ lại KOC bị hệ thống loại', price: 'Giá và cam kết', score: 'Chấm điểm', outcome: 'Kết quả sau khi air' };
+export type Mode = 'detail' | 'reject' | 'keep' | 'price' | 'score' | 'outcome' | 'calc';
+const TITLE: Record<Mode, string> = { detail: 'Chi tiết KOC', reject: 'Loại KOC', keep: 'Giữ lại KOC bị hệ thống loại', price: 'Giá và cam kết', score: 'Chấm điểm', outcome: 'Kết quả sau khi air', calc: 'Cách tính điểm' };
 const REUP = ['Shopee', 'Facebook', 'Instagram', 'Threads', 'YouTube'];
 type BriefRef = MatchBrief & { brandRef: Brand | null; product: Product | null };
 
@@ -36,7 +37,7 @@ export async function CandidateDialog({ cid, mode, brief, me, step, page, base, 
   const url = channelUrl(c.platform, c.handle);
 
   return (
-    <Dialog title={`${TITLE[m]} · ${d.name ?? `@${c.handle}`}`} closeHref={base} wide={m === 'detail' || m === 'score'}>
+    <Dialog title={`${TITLE[m]} · ${d.name ?? `@${c.handle}`}`} closeHref={base} wide={m === 'detail' || m === 'score' || m === 'calc'}>
       {err && <p role="alert" className="mb-3 rounded-md bg-critical-soft px-3 py-2 text-[13px] text-critical">{err}</p>}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md bg-sunken px-3 py-2">
         <div className="flex items-center gap-3">
@@ -53,8 +54,15 @@ export async function CandidateDialog({ cid, mode, brief, me, step, page, base, 
       {m === 'reject' && <Reject c={c} brief={brief} hidden={hidden} />}
       {m === 'keep' && <Keep c={c} hidden={hidden} />}
       {m === 'price' && <Price c={c} d={d} brief={brief} hidden={hidden} />}
-      {m === 'score' && <Score c={c} d={d} s={s} hidden={hidden} />}
+      {m === 'score' && <Score c={c} d={d} s={s} hidden={hidden} go={go} />}
       {m === 'outcome' && <OutcomeForm c={c} hidden={hidden} />}
+      {m === 'calc' && <>
+        <ScoreExplain score={s} />
+        <Foot>
+          {(s?.missing?.length ?? 0) > 0 && ['SHORTLIST', 'CONFIRMED', 'APPROVED'].includes(c.stage) && <Link href={go('score')} scroll={false} className="btn btn-primary">Chấm điểm ({s!.missing.length} mục còn thiếu)</Link>}
+          <Link href={go('detail')} scroll={false} className="btn">Về chi tiết KOC</Link>
+        </Foot>
+      </>}
     </Dialog>
   );
 }
@@ -122,6 +130,7 @@ function Detail({ c, d, s, brief, me, go, hidden }: P & { d: CandData; s: ScoreR
 
       <Sec title="Điểm phù hợp được cộng từ các nhóm">
         <ScoreBreakdown score={s} />
+        <Link href={go('calc')} scroll={false} className="mt-2 inline-block link text-[13px]">Xem cách tính từng bước (số liệu → thang chấm → điểm) →</Link>
         {s?.strengths.length ? <p className="mt-2 text-xs text-positive">Mạnh: {s.strengths.join(', ')}</p> : null}
         {s?.weaknesses.length ? <p className="text-xs text-critical">Yếu: {s.weaknesses.join(', ')}</p> : null}
       </Sec>
@@ -249,7 +258,7 @@ function SrcTag({ m, f }: { m: Metrics; f: MetricField }) {
 }
 const SCORE5: [string, string][] = [['1', '1'], ['2', '2'], ['3', '3'], ['4', '4'], ['5', '5'], ['', 'Chưa chấm']];
 
-async function Score({ c, d, s, hidden }: P & { d: CandData; s: ScoreResult | null }) {
+async function Score({ c, d, s, hidden, go }: P & { d: CandData; s: ScoreResult | null; go: (x: Mode) => string }) {
   const manual = (c.manual ?? {}) as Manual;
   const parts = (s?.groups ?? []).flatMap((g) => g.parts);
   const isAuto = (p: Part) => criterion(p.id)?.auto === true;
@@ -271,6 +280,7 @@ async function Score({ c, d, s, hidden }: P & { d: CandData; s: ScoreResult | nu
       <details className="mb-3 rounded-md border border-line px-3 py-2" open={!left}>
         <summary className="cursor-pointer text-[13px] font-medium">Điểm phù hợp được cộng từ các nhóm {s?.total != null && <span className="font-normal text-ink-3">· {left ? `sơ bộ ${Math.round(s.total)}` : `${Math.round(s.total)} điểm chính thức`}</span>}</summary>
         <div className="mt-2"><ScoreBreakdown score={s} /></div>
+        <Link href={go('calc')} scroll={false} className="mt-2 inline-block link text-xs">Xem cách tính từng bước →</Link>
       </details>
       <div className={`mb-3 rounded-md px-3 py-2 text-[13px] ${left ? 'border border-critical/30 bg-critical-soft/40' : 'bg-positive-soft text-positive'}`}>
         {left

@@ -175,7 +175,7 @@ export function ScoreBreakdown({ score }: { score: ScoreResult | null }) {
         ))}
       </ul>
       <p className="mt-3 rounded-md bg-sunken px-3 py-2 text-[13px]">
-        <span className="text-ink-3">Điểm phù hợp = </span>{got.map((r) => n1(r.got!)).join(' + ') || '0'} = <b>{score.total == null ? '—' : n1(score.total)}</b><span className="text-ink-3"> / 100</span>
+        <span className="text-ink-3">Điểm phù hợp = </span>{got.map((r) => n1(r.got!)).join(' + ') || '0'} ≈ <b>{score.total == null ? '—' : n1(score.total)}</b><span className="text-ink-3"> / 100</span>
         {score.complete === false
           ? <span className="block text-xs text-warning">Điểm sơ bộ: còn thiếu {score.missing?.length ?? 0} mục nên chưa chính thức. Đủ mục thì xếp: từ 80 Nên book · 65–79 Book thử · 50–64 Chỉ gửi mẫu · dưới 50 Không hợp tác.</span>
           : <span className="block text-xs text-ink-3">Từ 80 Nên book · 65–79 Book thử · 50–64 Chỉ gửi mẫu + hoa hồng · dưới 50 Không hợp tác.</span>}

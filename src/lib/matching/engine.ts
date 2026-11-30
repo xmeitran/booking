@@ -5,7 +5,7 @@ import { CANCELLED } from '../booking/jobs';
 import { brandKey } from '../booking/listing';
 import {
   band, BANDS, criteriaFor, INCOMPLETE, REQUIRED_MANUAL, GROUP0, GROUPS, KL_LEVELS, tierOf, WEIGHTS, COMMON_BANNED,
-  type BrandRules, type Channel, type Criterion, type Declare, type Group, type Manual,
+  type Bands, type BrandRules, type Channel, type Criterion, type Declare, type Group, type Manual,
 } from './spec';
 
 export type Share = { name: string; share: number };
@@ -251,7 +251,7 @@ export function declareKnockouts(ctx: Context, d: Declare): Finding[] {
  * gap: tiêu chí máy tính thiếu số liệu (Booker nhập số hoặc chấm cảm nhận); required: mục bắt buộc Booker chấm;
  * na: không áp dụng cho KOC này (VD chưa có rating), không tính và không thiếu; src: nguồn số liệu của điểm.
  */
-export type Part = { id: string; label: string; score: number | null; value: string | null; manual?: boolean; must?: boolean; auto?: boolean; missing?: boolean; gap?: boolean; required?: boolean; na?: boolean; src?: string; why?: string };
+export type Part = { id: string; label: string; score: number | null; value: string | null; manual?: boolean; must?: boolean; auto?: boolean; missing?: boolean; gap?: boolean; required?: boolean; na?: boolean; src?: string; why?: string; x?: number };
 export type GroupResult = { group: Group; weight: number; score: number | null; parts: Part[]; note?: string };
 export type ScoreResult = {
   groups: GroupResult[]; total: number | null; coverage: number; tier: string; tone: string; recommend: string | null; action: string;
@@ -260,8 +260,16 @@ export type ScoreResult = {
   complete: boolean; missing: { id: string; label: string; data: boolean }[]; filled: number; needed: number;
 };
 
-/** Điểm tự động một tiêu chí: [điểm | null, giá trị hiển thị]. */
-function autoScore(id: string, s: Subject, ctx: Context, kl: string | null, d: Declare): [number | null, string | null] {
+/**
+ * Điểm tự động một tiêu chí: [điểm | null, giá trị hiển thị, số đem xếp bậc]. Số đem xếp bậc (x) lưu kèm điểm để màn
+ * "Cách tính điểm" tô đúng bậc KOC rơi vào.
+ */
+function autoScore(id: string, s: Subject, ctx: Context, kl: string | null, d: Declare): [number | null, string | null, number | undefined] {
+  let x: number | undefined;
+  const [score, value] = autoScoreRaw(id, s, ctx, kl, d, (v, bs) => { x ??= v; return band(v, bs); });
+  return [score, value, score == null ? undefined : x];
+}
+function autoScoreRaw(id: string, s: Subject, ctx: Context, kl: string | null, d: Declare, band: (v: number, bs: Bands) => number): [number | null, string | null] {
   const m = s.metrics;
   const p = ctx.product;
   const bmKl = kl && ctx.benchmarks[kl]?.n ? kl : null; // cấp KOC không có mẫu (hoặc không phải KL1–7) thì so với mức chuẩn chung
@@ -353,14 +361,14 @@ function autoScore(id: string, s: Subject, ctx: Context, kl: string | null, d: D
 }
 
 function part(c: Criterion, s: Subject, ctx: Context, kl: string | null, d: Declare, manual: Manual): Part {
-  const [auto, value] = c.auto ? autoScore(c.id, s, ctx, kl, d) : [null, null];
+  const [auto, value, x] = c.auto ? autoScore(c.id, s, ctx, kl, d) : [null, null, undefined];
   const mm = manual[c.id];
   const gap = c.auto && auto == null;
   const srcs = [...new Set((CRIT_FIELDS[c.id] ?? []).map((f) => s.metrics?.src?.[f]).filter((x): x is MetricSrc => !!x).map(srcLabel))];
   const src = srcs.length ? srcs.join(', ') : undefined;
   // Điểm AI chỉ là gợi ý: không tính như Booker chấm.
   if (mm && mm.by !== 'AI') return { id: c.id, label: c.label, score: mm.score, value: mm.note ? `Booker: ${mm.note}` : 'Booker chấm', manual: true, auto: c.auto, gap, why: gap ? value ?? undefined : undefined };
-  if (c.auto && !gap) return { id: c.id, label: c.label, score: auto, value, auto: true, src };
+  if (c.auto && !gap) return { id: c.id, label: c.label, score: auto, value, auto: true, src, x };
   if (c.id === 'E2' && value?.startsWith('Chưa có rating')) return { id: c.id, label: c.label, score: null, value, auto: true, na: true };
   const ai = mm ? `AI gợi ý ${mm.score}/5${mm.note ? `: ${mm.note}` : ''}` : null;
   return {

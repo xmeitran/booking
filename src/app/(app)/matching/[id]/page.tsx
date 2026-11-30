@@ -648,7 +648,7 @@ async function Scoring({ b, pop }: Ctx) {
         <td>{left ? <span className="text-xs text-ink-3">Có khi đủ mục</span> : <TierChip score={s} />}</td>
         <td><ToneCell manual={c.manual} /></td>
         <td><MissingCell s={s} /></td>
-        <td><Act><Link href={pop(c.id, 'score')} scroll={false} className={`${sm} ${left ? 'btn-primary' : ''}`}>{left ? `Chấm điểm (${left} mục)` : 'Xem điểm'}</Link></Act></td>
+        <td><Act>{left ? <Link href={pop(c.id, 'score')} scroll={false} className={`${sm} btn-primary`}>Chấm điểm ({left} mục)</Link> : <Link href={pop(c.id, 'score')} scroll={false} className={sm}>Sửa điểm</Link>}<Link href={pop(c.id, 'calc')} scroll={false} className="link text-xs">Cách tính</Link></Act></td>
       </tr>
     );
   };
@@ -773,6 +773,7 @@ async function Approve({ b, me, n, page, pop, listParams, sp }: Ctx) {
                             <Link href={pop(c.id, 'reject')} scroll={false} className={sm}>Loại</Link>
                           </>}
                           {allowed && st === 'APPROVED' && <button name="row" value={`return|${c.id}`} className="link text-xs">Bỏ duyệt</button>}
+                          {decided && <Link href={pop(c.id, 'calc')} scroll={false} className="link text-xs">Cách tính</Link>}
                           <Link href={pop(c.id, 'detail')} scroll={false} className="link text-xs">Chi tiết</Link>
                         </Act>
                       </td>

@@ -1,8 +1,9 @@
 import Link from 'next/link';
 import { db } from '@/lib/db';
 import { requireUser } from '@/lib/auth/session';
-import type { Part, ScoreResult } from '@/lib/matching/engine';
-import { ScoreBreakdown } from '../matching/parts';
+import type { ScoreResult } from '@/lib/matching/engine';
+import { bandRows, DWH, pct, SRC, UNIT, vn } from '@/lib/matching/explain';
+import { ScoreExplain } from '../matching/ScoreExplain';
 import {
   BANDS, CHANNELS, CONTENT_CHECKS, CRIT_INPUTS, CRITERIA, GROUP0, GROUP_LABEL, GROUPS, KO, koLabel, METRIC_INPUTS, REQUIRED_MANUAL, STAGES, STALE_DAYS, TIERS, WEIGHTS,
   type Criterion, type Group, type Stage,
@@ -10,47 +11,6 @@ import {
 
 // Tab "Cơ chế tính điểm": đọc thẳng hằng số trong spec.ts nên luôn khớp với engine đang chạy; phần cuối lần lại điểm đã lưu của một KOC.
 
-const vn = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 });
-const pct = (v: number) => `${vn.format(Math.round(v * 1000) / 10)}%`;
-const num = (v: number) => vn.format(v);
-/** Đơn vị hiển thị bậc điểm: tiền tố mô tả giá trị đem so + cách ghi số. */
-const UNIT: Record<keyof typeof BANDS, [label: string, f: (v: number) => string]> = {
-  A1: ['% follower khớp', pct], A2: ['% GMV ngành', pct], B1: ['View ÷ follower', pct], B2: ['Tỉ lệ tương tác', pct], G0_REGION: ['% follower ở khu vực', pct],
-  C1: ['So với mức chuẩn', pct],
-  E1: ['So với mức chuẩn', (v) => `${num(v)}×`],
-  TE1: ['₫ / view', num],
-  E2: ['Sao trung bình', num],
-  G0_AFFORD: ['Giá trị 1 đơn ÷ giá SP', pct],
-  G0_FREQ: ['Video / tuần', num],
-};
-/** Bậc điểm → [khoảng giá trị "từ a đến dưới b", điểm]. */
-const bandRows = (id: keyof typeof BANDS) => BANDS[id].map(([up, score], i, all) => {
-  const lo = i ? all[i - 1][0] : null;
-  const f = UNIT[id][1];
-  return [lo == null ? `dưới ${f(up)}` : up === Infinity ? `từ ${f(lo)}` : `${f(lo)}–${f(up)}`, score] as const;
-});
-
-const DWH = 'DWH của Tech';
-/** Tiêu chí máy tính: lấy số từ đâu, cột gốc, luật khi không chỉ là bậc điểm. */
-const SRC: Record<string, { from: string; field?: string; rule?: string }> = {
-  A1: { from: `Chân dung follower (${DWH}) so với TA của sản phẩm`, field: 'follower_gender_female, age_*_follower_rate, follower_state_location', rule: 'Lấy trung bình % follower khớp giới tính, độ tuổi, khu vực của sản phẩm, rồi xếp theo bậc' },
-  A2: { from: `% GMV theo ngành (${DWH}); Tệp kênh trong Danh bạ`, field: 'creator_channel_categories.gmv_rate', rule: '% GMV thuộc ngành của brand xếp theo bậc. Nếu sản phẩm có tệp kênh ưu tiên: khớp = 5, không khớp = 1. Có cả hai thì lấy trung bình' },
-  A3: { from: 'Booker chấm. AI gợi ý từ tiêu đề video nổi bật, chỉ để tham khảo' },
-  B1: { from: `View trung bình ÷ follower (${DWH})`, field: 'avg_video_play_count, follower_count' },
-  B2: { from: `Tỉ lệ tương tác video (${DWH})`, field: 'video_engagement_rate' },
-  C1: { from: `GMV 30 ngày ÷ số video gắn giỏ (${DWH}), so với mức chuẩn cùng cấp KOC`, field: 'gmv_amount, ec_video_count' },
-  C2: { from: 'Booking đã air với UpBase (Lark)', field: 'Ngày air/live real, GMV 30 ngày', rule: 'Chưa từng → 1 · 1–3 video → 3 · trên 3 video → 4, hoặc 5 nếu GMV 30 ngày trung bình đạt mức chuẩn' },
-  E1: { from: 'Giá ÷ view trung bình, so với mức chuẩn cùng cấp KOC', field: 'Giá lấy theo thứ tự: KOC báo → giá chốt gần nhất (Lark) → giá net video (Lark) → phí cast (DWH)' },
-  TE1: { from: 'Giá ÷ view trung bình', field: 'Giá lấy theo thứ tự: KOC báo → giá chốt gần nhất (Lark) → giá net video (Lark) → phí cast (DWH)' },
-  E2: { from: 'Sao Booker chấm sau mỗi job (trong app)', rule: 'Trung bình 3 lần gần nhất, xếp theo bậc. Chưa có rating → không tính (không thiếu, không cộng)' },
-  E3: { from: 'Booking (Lark), job trong app, kết quả sau air', rule: 'Trễ trên 2 ngày từ 2 lần hoặc có lần không đạt KPI → 1 · đạt KPI từ 2 lần → 5 (có trễ thì 4) · còn lại, hoặc chưa hợp tác trong 6 tháng → 3' },
-  G0_LIFESTYLE: { from: `Số video gắn giỏ ÷ số video 30 ngày (${DWH})`, field: 'ec_video_count, video_count_30d', rule: 'Trên 70% video gắn giỏ → 1. Còn lại Booker chấm' },
-  G0_REGION: { from: `% follower ở khu vực của sản phẩm (${DWH})`, field: 'follower_state_location' },
-  G0_AFFORD: { from: `Giá trị 1 đơn của kênh ÷ giá sản phẩm (giá deal của đợt, không có thì giá niêm yết)`, field: 'avg_gmv_per_buyer_amount' },
-  G0_FREQ: { from: `Số video 30 ngày ÷ 4,3 tuần (${DWH})`, field: 'video_count_30d' },
-  G0_ADS: { from: 'KOC khai ở bước Hỏi giá', rule: 'Không đồng ý → 1 · đồng ý nhưng thiếu ngày → 3 · đủ ngày → 4, có reup thêm kênh → 5' },
-  G0_SCRIPT: { from: 'KOC khai ở bước Hỏi giá', rule: 'Không nhận sửa → 1 · 1 vòng → 3 · từ 2 vòng → 5' },
-};
 
 /** Điều kiện loại / cảnh báo trước khi chấm, theo mã nội bộ (không hiện mã). */
 const AUTO_KO: [code: keyof typeof KO, data: string][] = [
@@ -135,17 +95,6 @@ function Section({ n, title, children, note }: { n: number; title: string; child
 }
 
 // ---------------------------------------------------------------- Kiểm tra 1 KOC
-type SourceTag = { label: string; tone: string };
-function sourceOf(p: Part): SourceTag {
-  if (p.must && !p.missing) return { label: 'Bắt buộc (chỉ lọc)', tone: 'bg-sunken text-ink-2' };
-  if (p.na) return { label: 'Không tính', tone: 'bg-sunken text-ink-3' };
-  if (p.manual) return { label: 'Booker chấm', tone: 'bg-warning-soft text-warning' };
-  if (p.missing) return p.gap ? { label: 'Thiếu số liệu', tone: 'bg-critical-soft text-critical' } : { label: p.required ? 'Chưa chấm (bắt buộc)' : 'Chưa chấm', tone: 'bg-critical-soft text-critical' };
-  if (/tạm tính/.test(p.value ?? '')) return { label: 'Tạm tính 3 (điểm cũ)', tone: 'bg-sunken text-ink-3' };
-  if (/^Chưa hợp tác/.test(p.value ?? '')) return { label: 'Mặc định khi chưa có', tone: 'bg-warning-soft text-warning' };
-  if (p.src?.includes('Booker')) return { label: 'Booker nhập số', tone: 'bg-accent-soft text-accent' };
-  return { label: p.src?.includes('Lark') ? 'Số liệu (Lark)' : 'Số liệu', tone: 'bg-accent-soft text-accent' };
-}
 const n1 = (x: number) => vn.format(Math.round(x * 10) / 10);
 
 async function Checker({ briefId, handle }: { briefId?: string; handle?: string }) {
@@ -158,8 +107,6 @@ async function Checker({ briefId, handle }: { briefId?: string; handle?: string 
     orderBy: [{ approvedAt: { sort: 'desc', nulls: 'last' } }, { total: { sort: 'desc', nulls: 'last' } }], take: 12,
   }) : [];
   const s = c?.score as ScoreResult | null | undefined;
-  const scored = s?.groups.filter((g) => g.score != null) ?? [];
-  const wSum = scored.reduce((x, g) => x + g.weight, 0);
   const ko = (c?.knockouts ?? []) as { code: string; detail: string }[];
 
   return (
@@ -198,59 +145,13 @@ async function Checker({ briefId, handle }: { briefId?: string; handle?: string 
               Bị loại trước khi chấm: {ko.map((k) => `${koLabel(k.code)} (${k.detail})`).join('; ')}
             </p>
           )}
-          {!s ? <p className="text-[13px] text-ink-3">KOC này chưa có điểm.</p> : (
-            <>
-              <div className="mb-3 rounded-lg border border-line p-3"><ScoreBreakdown score={s} /></div>
-              <div className="overflow-x-auto rounded-lg border border-line">
-                <table className="tbl">
-                  <thead><tr><th>Nhóm / tiêu chí</th><th>Số liệu, ghi chú</th><th className="text-right">Điểm</th><th>Nguồn điểm</th></tr></thead>
-                  <tbody>
-                    {s.groups.map((g) => (
-                      <GroupRows key={g.group} group={g.group} weight={g.weight} score={g.score} parts={g.parts} note={g.note} />
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div className="mt-3 rounded-md bg-sunken px-3 py-2 text-[13px]">
-                <div className="font-mono">
-                  Tổng = ({scored.map((g) => `${n1(g.score!)}×${g.weight}`).join(' + ')}) ÷ 5{wSum !== 100 ? ` ÷ ${wSum} × 100` : ''} = <b>{s.total == null ? '—' : n1(s.total)}</b>
-                </div>
-                <div className="mt-1 text-ink-2">
-                  Kết luận: <b>{s.tier}</b>{s.mustFail.length ? ` (trượt yêu cầu bắt buộc: ${s.mustFail.join(', ')})` : ''}
-                  {s.missing?.length ? <> · <span className="text-critical">Còn thiếu {s.missing.length} mục ({s.missing.map((x) => x.label).join(', ')}): số trên chỉ để xếp thứ tự, chưa chính thức</span></> : s.complete ? ' · Đủ mục: điểm chính thức' : ''}
-                  {wSum !== 100 && <> · Nhóm chưa có điểm không tính, chia lại trên {wSum}% trọng số còn lại</>}
-                </div>
-              </div>
-            </>
-          )}
+          <ScoreExplain score={s ?? null} />
         </div>
       )}
     </div>
   );
 }
 
-function GroupRows({ group, weight, score, parts, note }: { group: Group; weight: number; score: number | null; parts: Part[]; note?: string }) {
-  return (
-    <>
-      <tr className="bg-sunken/50">
-        <td colSpan={2} className="font-medium">{GROUP_LABEL[group]} <span className="text-xs font-normal text-ink-3">· trọng số {weight}%{note ? ` · ${note}` : ''}</span></td>
-        <td className="text-right font-semibold">{score == null ? '—' : n1(score)}</td>
-        <td className="text-xs text-ink-3">{score == null ? 'Chưa có điểm, không tính' : `Góp ${n1((score * weight) / 5)} điểm vào tổng`}</td>
-      </tr>
-      {parts.map((p) => {
-        const t = sourceOf(p);
-        return (
-          <tr key={p.id}>
-            <td className="pl-6">{p.label}</td>
-            <td className="text-ink-2">{p.value ?? '—'}{p.src && <span className="block text-2xs text-ink-3">{p.src}</span>}</td>
-            <td className="text-right tabular-nums">{p.score ?? '—'}</td>
-            <td><span className={`pill ${t.tone}`}>{t.label}</span></td>
-          </tr>
-        );
-      })}
-    </>
-  );
-}
 
 // ---------------------------------------------------------------- Trang
 export default async function ScoringPage({ searchParams }: { searchParams: Promise<{ brief?: string; koc?: string }> }) {
@@ -371,7 +272,7 @@ export default async function ScoringPage({ searchParams }: { searchParams: Prom
         </div>
       </Section>
 
-      <Section n={8} title="Kiểm tra điểm 1 KOC" note="Chọn đợt và KOC để xem từng dòng: số liệu, điểm, điểm đó đến từ đâu, và phép tính ra tổng.">
+      <Section n={8} title="Kiểm tra điểm 1 KOC" note="Chọn đợt và KOC để xem điểm được tính qua 4 bước: chấm từng tiêu chí bằng số liệu của KOC, điểm nhóm, quy ra thang 100 theo trọng số, cộng lại và xếp loại.">
         <div id="kiem-tra"><Checker briefId={sp.brief} handle={sp.koc} /></div>
       </Section>
     </>
