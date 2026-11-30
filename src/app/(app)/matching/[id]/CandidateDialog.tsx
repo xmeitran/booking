@@ -5,16 +5,16 @@ import { db } from '@/lib/db';
 import { fmtDate, fmtNum, fmtPct, fmtShort, fmtVnd } from '@/lib/format';
 import { PRICE_TYPES } from '@/lib/booking/listing';
 import { RATING_TAGS } from '@/lib/koc/kocDirectory';
-import type { Finding, Part, ScoreResult } from '@/lib/matching/engine';
+import type { Finding, MetricField, Metrics, Part, ScoreResult } from '@/lib/matching/engine';
 import { topVideosOf } from '@/lib/matching/data';
 import { contentChecksFor } from '@/lib/matching/run';
 import {
-  ASSUMED_SCORE, CONTENT_ERRORS, criterion, DECISIONS, GROUP_LABEL, KO, koLabel, parseRules, REQUIRED_MANUAL,
-  type Declare, type Manual, type Outcome,
+  CONFIG_GAP, CONTENT_ERRORS, CRIT_INPUTS, criterion, DECISIONS, GROUP_LABEL, KL_LEVELS, KO, koLabel, METRIC_INPUTS, parseRules, REQUIRED_MANUAL, STALE_DAYS,
+  type Declare, type KocMetrics, type Manual, type MetricKey, type Outcome,
 } from '@/lib/matching/spec';
 import { can, type Me } from '@/lib/auth/session';
 import { keepException, pick, rejectCandidate, restoreCandidate, saveDeclare, saveManual, saveOutcome } from '../actions';
-import { channelUrl, Findings, StageChip, TierChip, Total, type CandData } from '../parts';
+import { channelUrl, Findings, ScoreBreakdown, StageChip, TierChip, Total, type CandData } from '../parts';
 
 /** Mỗi popup chỉ hỏi đúng việc của nó: xem chi tiết, loại, giữ lại, nhập giá, chấm điểm, ghi kết quả sau air. */
 export type Mode = 'detail' | 'reject' | 'keep' | 'price' | 'score' | 'outcome';
@@ -53,7 +53,7 @@ export async function CandidateDialog({ cid, mode, brief, me, step, page, base, 
       {m === 'reject' && <Reject c={c} brief={brief} hidden={hidden} />}
       {m === 'keep' && <Keep c={c} hidden={hidden} />}
       {m === 'price' && <Price c={c} d={d} brief={brief} hidden={hidden} />}
-      {m === 'score' && <Score c={c} s={s} hidden={hidden} />}
+      {m === 'score' && <Score c={c} d={d} s={s} hidden={hidden} />}
       {m === 'outcome' && <OutcomeForm c={c} hidden={hidden} />}
     </Dialog>
   );
@@ -94,11 +94,11 @@ function Detail({ c, d, s, brief, me, go, hidden }: P & { d: CandData; s: ScoreR
           <>
             <dl className="grid gap-x-6 gap-y-1 text-[13px] sm:grid-cols-3">
               {([
-                ['Follower', fmtNum(m.followers)], ['View trung bình / video', fmtNum(m.medianViews)], ['Tỉ lệ tương tác', m.er == null ? '—' : fmtPct(m.er)],
-                ['Video 30 ngày · gắn giỏ', `${m.videos30 ?? '—'} · ${m.ecVideos ?? '—'}`], ['Sản phẩm bán 30 ngày', fmtNum(m.unitsSold)], ['GMV 30 ngày', fmtVnd(m.gmv)],
-                ['GMV / 1.000 view', fmtVnd(m.gpm)], ['Follower nữ', fmtPct(m.female)], ['18–24 · 25–34 tuổi', m.ages ? `${fmtPct(m.ages['18-24'])} · ${fmtPct(m.ages['25-34'])}` : '—'],
-                ['Giá tham khảo', d.price ? `${fmtVnd(d.price)} (${d.priceSource})` : '—'], ['Đã book với UpBase', `${d.bookings ?? 0} lần`], ['Số liệu ngày', m.at ? fmtDate(new Date(m.at)) : '—'],
-              ] as const).map(([k, v]) => <div key={k}><dt className="text-xs text-ink-3">{k}</dt><dd className="tabular-nums">{v}</dd></div>)}
+                ['Follower', fmtNum(m.followers), 'followers'], ['View trung bình / video', fmtNum(m.medianViews), 'medianViews'], ['Tỉ lệ tương tác', m.er == null ? '—' : fmtPct(m.er), 'er'],
+                ['Video gắn giỏ 30 ngày', fmtNum(m.ecVideos), 'ecVideos'], ['Sản phẩm bán 30 ngày', fmtNum(m.unitsSold), 'unitsSold'], ['GMV 30 ngày', fmtVnd(m.gmv), 'gmv'],
+                ['Giá trị 1 đơn', fmtVnd(m.aov), 'aov'], ['Follower nữ', fmtPct(m.female), 'female'], ['18–24 · 25–34 tuổi', m.ages ? `${fmtPct(m.ages['18-24'])} · ${fmtPct(m.ages['25-34'])}` : '—', 'ages'],
+                ['Giá tham khảo', d.price ? `${fmtVnd(d.price)} (${d.priceSource})` : '—', null], ['Đã book với UpBase', `${d.bookings ?? 0} lần`, null], ['Tỉnh nhiều follower', m.locations?.[0] ? `${m.locations[0].name} ${fmtPct(m.locations[0].share, 0)}` : '—', 'locations'],
+              ] as const).map(([k, v, f]) => <div key={k}><dt className="text-xs text-ink-3">{k}</dt><dd className="tabular-nums">{v}{f && <SrcTag m={m} f={f} />}</dd></div>)}
             </dl>
             {d.kwHits?.length ? <p className="mt-2 text-xs text-accent">Khớp từ khoá của đợt: {d.kwHits.join(', ')}</p> : null}
             {m.categories?.length ? <p className="mt-2 text-xs">Bán theo ngành: {m.categories.map((x) => `${x.name} ${fmtPct(x.share, 0)}`).join(' · ')}</p> : null}
@@ -120,12 +120,8 @@ function Detail({ c, d, s, brief, me, go, hidden }: P & { d: CandData; s: ScoreR
         </Sec>
       )}
 
-      <Sec title="Điểm theo nhóm">
-        <ul className="grid gap-1 text-[13px] sm:grid-cols-2">
-          {(s?.groups ?? []).map((g) => (
-            <li key={g.group} className="flex justify-between gap-2 border-b border-line py-1"><span>{GROUP_LABEL[g.group]} <span className="text-xs text-ink-3">({g.weight}%)</span></span><b className="tabular-nums">{g.score == null ? <span className="font-normal text-ink-3">chưa chấm</span> : `${g.score}/5`}</b></li>
-          ))}
-        </ul>
+      <Sec title="Điểm ra thế nào (mỗi nhóm góp bao nhiêu điểm)">
+        <ScoreBreakdown score={s} />
         {s?.strengths.length ? <p className="mt-2 text-xs text-positive">Mạnh: {s.strengths.join(', ')}</p> : null}
         {s?.weaknesses.length ? <p className="text-xs text-critical">Yếu: {s.weaknesses.join(', ')}</p> : null}
       </Sec>
@@ -187,11 +183,34 @@ function Keep({ c, hidden }: P) {
 }
 
 // ---------------------------------------------------------------- Nhập giá: giá + cam kết, phần thêm gập lại
+/** Lịch sử giá của KOC: booking trên Lark (giá chốt), giá KOC báo ở các đợt khác, giá tham khảo ở Danh bạ / Lark 3.4. */
+async function PriceHistory({ c }: { c: MatchCandidate }) {
+  const [bookings, quotes, koc] = await Promise.all([
+    db.booking.findMany({ where: { channel: { equals: c.handle, mode: 'insensitive' }, cost: { gt: 0 } }, orderBy: [{ airDate: { sort: 'desc', nulls: 'last' } }, { planAirDate: { sort: 'desc', nulls: 'last' } }], take: 8, select: { code: true, brand: true, cost: true, airDate: true, planAirDate: true, planMonth: true } }),
+    db.matchCandidate.findMany({ where: { platform: c.platform, handle: c.handle, id: { not: c.id } }, select: { declare: true, updatedAt: true, brief: { select: { name: true } } }, orderBy: { updatedAt: 'desc' }, take: 20 }),
+    c.kocId ? db.koc.findUnique({ where: { id: c.kocId }, select: { rateCard: true } }) : null,
+  ]);
+  const rows = [
+    ...bookings.map((b) => ({ at: b.airDate ?? b.planAirDate, when: b.airDate || b.planAirDate ? null : b.planMonth, what: `${b.brand ?? '—'} · ${b.code}`, price: b.cost!, from: 'Giá chốt (Lark)' })),
+    ...quotes.flatMap((q) => { const v = ((q.declare ?? {}) as Declare).quote; return v ? [{ at: q.updatedAt, when: null, what: q.brief.name, price: v, from: 'KOC báo (đợt khác)' }] : []; }),
+  ].sort((x, y) => +(y.at ?? 0) - +(x.at ?? 0));
+  if (!rows.length && !koc?.rateCard) return <p className="mb-3 rounded-md bg-sunken px-3 py-2 text-xs text-ink-3">Chưa có lịch sử giá: KOC chưa từng book với UpBase. Giá nhập ở đây sẽ được lưu cho lần sau.</p>;
+  return (
+    <div className="mb-3 rounded-md border border-line">
+      <div className="border-b border-line bg-sunken px-3 py-1.5 text-xs font-medium text-ink-2">Lịch sử giá của KOC{koc?.rateCard ? ` · giá tham khảo Danh bạ / Lark: ${fmtVnd(koc.rateCard)}` : ''}</div>
+      <table className="tbl text-xs"><tbody>
+        {rows.slice(0, 8).map((r, i) => <tr key={i}><td className="whitespace-nowrap text-ink-3">{r.at ? fmtDate(r.at) : r.when ?? '—'}</td><td>{r.what}</td><td className="text-right tabular-nums">{fmtVnd(r.price)}</td><td className="text-ink-3">{r.from}</td></tr>)}
+      </tbody></table>
+    </div>
+  );
+}
+
 function Price({ c, d, brief, hidden }: P & { d: CandData; brief: BriefRef }) {
   const dc = (c.declare ?? {}) as Declare;
   const rules = parseRules(brief.brandRef?.rules);
   return (
     <form action={saveDeclare}>{hidden}<input type="hidden" name="more" value="1" />
+      <PriceHistory c={c} />
       <p className="mb-3 text-xs text-ink-3">
         {d.price ? `Giá tham khảo: ${fmtVnd(d.price)} (${d.priceSource}). ` : ''}{brief.feeCap ? `Phí tối đa mỗi KOC: ${fmtVnd(brief.feeCap)}. ` : ''}
         Có giá và cam kết không đăng đối thủ{brief.gmvMax ? ', cho chạy ads' : ''} thì KOC tự chuyển "Đã báo giá".
@@ -220,42 +239,101 @@ function Price({ c, d, brief, hidden }: P & { d: CandData; brief: BriefRef }) {
   );
 }
 
-// ---------------------------------------------------------------- Chấm điểm: ô đỏ B2C điền, mục hệ thống tự tính hiện mờ
-function Score({ c, s, hidden }: P & { s: ScoreResult | null }) {
+// ---------------------------------------------------------------- Chấm điểm: 1) số liệu còn thiếu 2) Booker chấm bằng mắt 3) hệ thống tự tính
+/** Nguồn + ngày của một con số (kho, Danh bạ, Lark, Booker nhập). */
+function SrcTag({ m, f }: { m: Metrics; f: MetricField }) {
+  const x = m.src?.[f];
+  if (!x) return null;
+  const old = x.from === 'Booker' && x.at && Date.now() - +new Date(x.at) > STALE_DAYS * 86_400_000;
+  return <span className={`ml-1 text-2xs ${old ? 'text-warning' : 'text-ink-3'}`} title={old ? `Nhập quá ${STALE_DAYS} ngày, nên cập nhật` : undefined}>{x.from === 'Booker' ? `Booker${x.by ? ` ${x.by}` : ''} nhập` : x.from}{x.at ? ` · ${fmtDate(new Date(x.at))}` : ''}{old ? ' · nên cập nhật' : ''}</span>;
+}
+const SCORE5: [string, string][] = [['1', '1'], ['2', '2'], ['3', '3'], ['4', '4'], ['5', '5'], ['', 'Chưa chấm']];
+
+async function Score({ c, d, s, hidden }: P & { d: CandData; s: ScoreResult | null }) {
   const manual = (c.manual ?? {}) as Manual;
-  const parts = (s?.groups ?? []).flatMap((g) => g.parts.map((p) => ({ ...p, group: g.group })));
+  const parts = (s?.groups ?? []).flatMap((g) => g.parts);
   const isAuto = (p: Part) => criterion(p.id)?.auto === true;
-  // B2C điền: mục bắt buộc (Tone), mục công thức thiếu số liệu, mục cảm nhận; mục B2C đã chấm cũng sửa được ở đây.
-  const fillable = (p: Part) => REQUIRED_MANUAL.includes(p.id) || p.gap || p.manual || !isAuto(p) || (isAuto(p) && p.score == null);
-  const rank = (p: Part) => (REQUIRED_MANUAL.includes(p.id) ? 0 : p.gap || (isAuto(p) && p.score == null) ? 1 : 2);
-  const mine = parts.filter(fillable).sort((x, y) => rank(x) - rank(y));
-  const auto = parts.filter((p) => !fillable(p));
-  const blank = mine.filter((p) => !manual[p.id] || manual[p.id]!.by === 'AI').length;
+  const dataParts = parts.filter((p) => isAuto(p) && p.gap && !p.na);
+  const eyeParts = parts.filter((p) => !isAuto(p)).sort((x, y) => Number(REQUIRED_MANUAL.includes(y.id)) - Number(REQUIRED_MANUAL.includes(x.id)));
+  const autoParts = parts.filter((p) => isAuto(p) && !p.gap);
+  const [koc, niches] = await Promise.all([
+    c.kocId ? db.koc.findUnique({ where: { id: c.kocId }, select: { metrics: true, kl: true, niche: true } }) : null,
+    db.koc.findMany({ where: { niche: { not: null } }, distinct: ['niche'], select: { niche: true }, orderBy: { niche: 'asc' }, take: 60 }),
+  ]);
+  const mine = ((koc?.metrics ?? {}) as KocMetrics).booker ?? {};
+  const shown = new Set<MetricKey>();
+  const left = s?.missing?.length ?? parts.filter((p) => p.missing).length;
+  const klOk = d.kl && (KL_LEVELS as readonly string[]).includes(d.kl);
+  const pct100 = (v: number | string | undefined) => (typeof v === 'number' ? String(Math.round(v * 1000) / 10).replace('.', ',') : v ?? '');
+  const Head = ({ n, title, note }: { n: number; title: string; note: string }) => <h3 className="mt-4 mb-1 text-[13px] font-semibold first:mt-0">{n}. {title} <span className="font-normal text-ink-3">· {note}</span></h3>;
   return (
     <form action={saveManual}>{hidden}
-      <div className="mb-3 rounded-md border border-critical/30 bg-critical-soft/40 px-3 py-2 text-[13px]">
-        <b className="text-critical">Ô màu đỏ là ô B2C cần điền ({blank} ô còn trống).</b> Chấm 1–5 theo cảm nhận khi xem kênh.
-        {' '}Ô bỏ trống hệ thống tính {ASSUMED_SCORE} điểm, riêng <b>Tone khớp brand</b> bắt buộc chấm (không tính mặc định).
+      <details className="mb-3 rounded-md border border-line px-3 py-2" open={!left}>
+        <summary className="cursor-pointer text-[13px] font-medium">Điểm đang ra thế nào {s?.total != null && <span className="font-normal text-ink-3">· {left ? `~${Math.round(s.total)} (tạm)` : `${Math.round(s.total)} điểm`}</span>}</summary>
+        <div className="mt-2"><ScoreBreakdown score={s} /></div>
+      </details>
+      <div className={`mb-3 rounded-md px-3 py-2 text-[13px] ${left ? 'border border-critical/30 bg-critical-soft/40' : 'bg-positive-soft text-positive'}`}>
+        {left
+          ? <><b className="text-critical">Còn thiếu {left} mục</b> nên chưa có điểm chính thức. Nhập số liệu tìm được (lưu vào hồ sơ KOC, lần sau tự hiện) hoặc chấm 1–5 theo cảm nhận. Không có điểm tạm tính.</>
+          : <b>Đã đủ mục: điểm chính thức.</b>}
       </div>
+
+      {(dataParts.length > 0 || !klOk) && <Head n={1} title="Số liệu còn thiếu" note="tìm được số thì nhập, máy tự chấm theo thang; không tìm được thì chấm cảm nhận" />}
+      {!klOk && (
+        <div className="mb-2 grid gap-2 rounded-md border border-critical/50 bg-critical-soft/20 px-3 py-2 sm:grid-cols-2">
+          <F label="Cấp KOC (KL)" hint={d.kl ? `Đang ghi "${d.kl}" (không phải KL1–KL7): chọn lại để so đúng mức chuẩn và ngưỡng` : 'Chưa có KL: chọn để so đúng mức chuẩn và ngưỡng'}>
+            <select name="koc|kl" defaultValue="" className="input"><option value="">— Chọn —</option>{KL_LEVELS.map((k) => <option key={k}>{k}</option>)}</select>
+          </F>
+          {!d.niche && <F label="Tệp kênh" hint="Chọn theo danh sách tệp kênh chuẩn hoá"><input name="koc|niche" list="niche-list" defaultValue={koc?.niche ?? ''} className="input" /><datalist id="niche-list">{niches.map((n) => <option key={n.niche} value={n.niche!} />)}</datalist></F>}
+        </div>
+      )}
       <div className="grid gap-2">
-        {mine.map((p) => {
+        {dataParts.map((p) => {
+          const mm = manual[p.id];
+          const done = !!mm && mm.by !== 'AI';
+          const config = CONFIG_GAP.test(p.why ?? p.value ?? ''); // lý do máy không tính (giữ cả khi Booker đã chấm thay)
+          const keys = config ? [] : (CRIT_INPUTS[p.id] ?? []).filter((k) => !shown.has(k));
+          keys.forEach((k) => shown.add(k));
+          return (
+            <div key={p.id} className={`rounded-md border px-3 py-2 ${done ? 'border-line' : 'border-critical/50 bg-critical-soft/20'}`}>
+              <div className="text-[13px]"><b className={`font-medium ${done ? '' : 'text-critical'}`}>{p.label}</b> <span className="pill bg-sunken text-ink-3">Thiếu số liệu</span>{p.must && <span className="ml-1 pill bg-critical-soft text-critical">Brand yêu cầu</span>}</div>
+              <div className="text-xs text-ink-3">{criterion(p.id)?.measure} · Hệ thống: {done ? 'Booker đã chấm thay' : p.value}</div>
+              {keys.length > 0 && (
+                <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                  {keys.map((k) => {
+                    const x = METRIC_INPUTS.find((i) => i.key === k)!;
+                    const prev = mine[k];
+                    return <F key={k} label={`${x.label}${x.unit === '%' ? ' (%)' : x.unit === '₫' ? ' (₫)' : ''}`} hint={prev ? `Đã nhập ${fmtDate(new Date(prev.at))}${prev.by ? ` (${prev.by})` : ''}` : x.hint}>
+                      <input name={`metric|${k}`} inputMode={x.unit === 'chữ' ? 'text' : 'decimal'} defaultValue={x.unit === '%' ? pct100(prev?.v) : prev?.v ?? ''} className="input h-8" />
+                    </F>;
+                  })}
+                </div>
+              )}
+              {config && <div className="mt-1 text-xs text-warning">Đợt / brand chưa khai đủ thông tin nên máy không tính được: chấm theo cảm nhận, hoặc khai thêm ở bước 1.</div>}
+              <div className="mt-2 flex flex-wrap items-center gap-2"><span className="text-xs text-ink-3" title={keys.length ? 'Đã nhập số thì máy chấm theo số, điểm cảm nhận bị bỏ' : undefined}>{keys.length ? 'Không tìm được số thì chấm cảm nhận:' : 'Chấm cảm nhận:'}</span><Choice name={`score|${p.id}`} value={done ? String(mm!.score) : ''} options={SCORE5} /></div>
+              <div className="mt-1 text-xs text-ink-3">1: {criterion(p.id)?.scale[0]} · 3: {criterion(p.id)?.scale[1]} · 5: {criterion(p.id)?.scale[2]}</div>
+            </div>
+          );
+        })}
+      </div>
+
+      <Head n={dataParts.length > 0 || !klOk ? 2 : 1} title="Booker chấm bằng mắt" note="xem kênh rồi chấm 1–5 (2, 4 khi ở giữa); có dấu * là bắt buộc" />
+      <div className="grid gap-2">
+        {eyeParts.map((p) => {
           const cr = criterion(p.id);
           const mm = manual[p.id];
           const ai = mm?.by === 'AI' ? mm : null;
           const done = !!mm && !ai;
           const required = REQUIRED_MANUAL.includes(p.id);
-          const tag = required ? 'Bắt buộc' : p.gap || (isAuto(p) && p.score == null) ? 'Thiếu số liệu' : 'Cảm nhận';
           return (
             <div key={p.id} className={`rounded-md border px-3 py-2 ${done ? 'border-line' : 'border-critical/50 bg-critical-soft/20'}`}>
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 max-w-md text-[13px]">
-                  <b className={`font-medium ${done ? '' : 'text-critical'}`}>{p.label}{required && ' *'}</b>
-                  <span className={`ml-1.5 pill ${required ? 'bg-critical-soft text-critical' : 'bg-sunken text-ink-3'}`}>{tag}</span>{p.must && <span className="ml-1 pill bg-critical-soft text-critical">Brand yêu cầu</span>}
+                  <b className={`font-medium ${done ? '' : 'text-critical'}`}>{p.label}{required && ' *'}</b>{p.must && <span className="ml-1 pill bg-critical-soft text-critical">Brand yêu cầu</span>}
                   <div className="text-xs text-ink-3">{cr?.measure}</div>
-                  {p.gap && !done && p.value && <div className="text-xs text-ink-3">Hệ thống: {p.value}</div>}
-                  {ai && <div className="mt-0.5 text-xs text-accent">AI gợi ý {ai.score}/5{ai.note ? `: ${ai.note}` : ''}</div>}
+                  {ai && <div className="mt-0.5 text-xs text-accent">AI gợi ý {ai.score}/5{ai.note ? `: ${ai.note}` : ''} (chỉ tham khảo)</div>}
                 </div>
-                <Choice name={`score|${p.id}`} value={done ? String(mm!.score) : ''} options={[['1', '1'], ['2', '2'], ['3', '3'], ['4', '4'], ['5', '5'], ['', required ? 'Chưa chấm' : `Để trống (= ${ASSUMED_SCORE})`]]} />
+                <Choice name={`score|${p.id}`} value={done ? String(mm!.score) : ''} options={SCORE5} />
               </div>
               <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs text-ink-3">1: {cr?.scale[0]} · 3: {cr?.scale[1]} · 5: {cr?.scale[2]}</span>
@@ -266,18 +344,18 @@ function Score({ c, s, hidden }: P & { s: ScoreResult | null }) {
         })}
       </div>
 
-      <h3 className="mt-4 mb-1 text-[13px] font-semibold">Hệ thống tự tính ({auto.length} mục, không cần điền)</h3>
+      <Head n={(dataParts.length > 0 || !klOk ? 2 : 1) + 1} title={`Hệ thống tự tính (${autoParts.length} mục)`} note="không cần điền; Booker sửa đè ở popup chi tiết nếu thấy sai" />
       <ul className="divide-y divide-line rounded-md border border-line bg-sunken text-[13px]">
-        {auto.map((p) => (
+        {autoParts.map((p) => (
           <li key={p.id} className="flex items-start justify-between gap-3 px-3 py-1.5 text-ink-3" aria-disabled="true">
-            <span className="min-w-0"><span className="pill mr-1 bg-surface text-ink-3">Tự tính</span>{p.label}<span className="block text-xs">{p.value}</span></span>
-            <b className="shrink-0 tabular-nums text-ink-2">{p.score}/5</b>
+            <span className="min-w-0"><span className="pill mr-1 bg-surface text-ink-3">{p.na ? 'Không tính' : p.manual ? 'Booker sửa' : 'Tự tính'}</span>{p.label}<span className="block text-xs">{p.value}{p.src ? ` · ${p.src}` : ''}</span></span>
+            <b className="shrink-0 tabular-nums text-ink-2">{p.score == null ? '—' : `${p.score}/5`}</b>
           </li>
         ))}
-        {!auto.length && <li className="px-3 py-1.5 text-xs text-ink-3">Kho chưa có số liệu nào của KOC này.</li>}
+        {!autoParts.length && <li className="px-3 py-1.5 text-xs text-ink-3">Chưa có mục nào tự tính được.</li>}
       </ul>
       {s?.mustFail.length ? <p className="mt-2 text-xs text-critical">Trượt yêu cầu bắt buộc của brand: {s.mustFail.join(', ')}</p> : null}
-      <Foot><button className="btn btn-primary">Lưu điểm</button></Foot>
+      <Foot><button className="btn btn-primary">Lưu</button></Foot>
     </form>
   );
 }

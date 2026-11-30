@@ -94,7 +94,7 @@ export function toCreator(r: Row, syncedAt: Date) {
     platform, handle,
     nickname: (r.nickname as string) || null, avatarUrl: (r.avatar_url as string) || null, url: (r.url as string) || null,
     followers: int(r.follower_count) || null, medianViews: int(r.avg_video_play_count) || null, ecViews: int(r.avg_ec_video_play_count) || null,
-    er: pct(r.video_engagement_rate), videos30: int(r.video_count_30d), ecVideos: int(r.ec_video_count), unitsSold: int(r.units_sold),
+    er: pct(r.video_engagement_rate), videos30: int(r.video_count_30d) || null, ecVideos: int(r.ec_video_count), unitsSold: int(r.units_sold), // video_count_30d: 99,6% là 0 giữ chỗ (kiểm 30/11/2026)
     gmv, gmvHidden: hidden, gpm: n(r.gpm_amount) || null, aov: n(r.avg_gmv_per_buyer_amount) || null, // 0 = kho chưa có số
     female: audience ? pct(r.female) : null, male: audience ? pct(r.male) : null, liveViews: int(r.avg_ec_live_view_count) || null,
     gmvMix: mix(json(r.content_gmv_distribution)),

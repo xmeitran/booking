@@ -5,8 +5,8 @@ import type { Koc, MatchBrief, Prisma, Product, Brand, WarehouseCreator } from '
 import { db } from '../db';
 import { brandKey } from '../booking/listing';
 import { profileInsights, USD_VND } from '../koc/kocInsights';
-import type { Benchmark, Context, History, Metrics, PastBooking, Share, Subject, Video } from './engine';
-import { CHANNEL_PLATFORMS, CHANNELS, parseNeeds, parseRules, parseSlots, type Channel, type Outcome } from './spec';
+import type { Benchmark, Context, History, MetricField, Metrics, MetricSrc, PastBooking, Share, Subject, Video } from './engine';
+import { CHANNEL_PLATFORMS, CHANNELS, parseNeeds, parseRules, parseSlots, type Channel, type KocMetrics, type MetricKey, type Outcome } from './spec';
 
 // ponytail: pool từ kho giới hạn theo GMV / follower sau khi lọc ngành và follower tối thiểu; nâng khi kho đủ sạch và cần rộng hơn.
 export const POOL_CAP = 3000;
@@ -97,7 +97,7 @@ export async function topVideosOf(list: { platform: string; handle: string }[]) 
   return new Map(rows.map((w) => [`${w.platform}|${w.handle}`, (Array.isArray(w.topVideos) ? w.topVideos : []) as Video[]]));
 }
 
-type KocRow = Pick<Koc, 'id' | 'handle' | 'platform' | 'name' | 'nickname' | 'avatarUrl' | 'followers' | 'avgViews' | 'unitsSold' | 'gpmUsd' | 'ttsProfile' | 'statsAt' | 'kl' | 'klAuto' | 'niche' | 'blacklisted' | 'blacklistReason' | 'rateCard'>;
+type KocRow = Pick<Koc, 'id' | 'handle' | 'platform' | 'name' | 'nickname' | 'avatarUrl' | 'followers' | 'avgViews' | 'unitsSold' | 'gpmUsd' | 'ttsProfile' | 'statsAt' | 'kl' | 'klAuto' | 'niche' | 'blacklisted' | 'blacklistReason' | 'rateCard' | 'metrics'>;
 /** Số đã lưu ở Danh bạ (job kho ghi mỗi sáng; KOL không có trong kho còn số Data-tiktok cũ): view là lượt xem TB video gắn giỏ, tỉnh thành chỉ có top 3. */
 export function metricsFromKoc(k: KocRow): Metrics | null {
   if (!k.statsAt) return k.followers != null ? { ...EMPTY, source: 'Danh bạ', followers: k.followers } : null;
@@ -116,8 +116,45 @@ const EMPTY: Metrics = {
 
 const KOC_SELECT = {
   id: true, handle: true, platform: true, name: true, nickname: true, avatarUrl: true, followers: true, avgViews: true, unitsSold: true, gpmUsd: true,
-  ttsProfile: true, statsAt: true, kl: true, klAuto: true, niche: true, blacklisted: true, blacklistReason: true, rateCard: true,
+  ttsProfile: true, statsAt: true, kl: true, klAuto: true, niche: true, blacklisted: true, blacklistReason: true, rateCard: true, metrics: true,
 } as const;
+
+const FIELDS: MetricField[] = ['followers', 'medianViews', 'er', 'gmv', 'ecVideos', 'unitsSold', 'aov', 'female', 'ages', 'locations', 'categories', 'videos30'];
+/**
+ * Gộp số liệu theo thứ tự: kho (DWH, hoặc số cũ ở Danh bạ) → Lark (3.4 KOCs tổng hợp) → Booker nhập (Koc.metrics).
+ * Chỉ điền chỗ còn trống; mỗi số ghi nguồn + ngày (Metrics.src) để hiện cạnh con số.
+ */
+export function mergeMetrics(base: Metrics | null, km: unknown): Metrics | null {
+  const k = (km ?? {}) as KocMetrics;
+  const layers = ([['Lark', k.lark], ['Booker', k.booker]] as const).filter(([, l]) => l && Object.keys(l).length);
+  if (!base && !layers.length) return null;
+  const m: Metrics = base ? { ...base, src: { ...base.src } } : { ...EMPTY, source: 'Lark / Booker nhập', src: {} };
+  const own: MetricSrc = { from: base?.source === 'Kho dữ liệu' ? 'DWH' : 'Danh bạ', at: base?.at ?? null };
+  for (const f of FIELDS) if (m[f] != null && !m.src![f]) m.src![f] = own;
+  for (const [from, l] of layers) {
+    const e = (key: MetricKey) => l![key];
+    const num = (key: MetricKey) => { const x = e(key); const n = x == null ? NaN : Number(x.v); return Number.isFinite(n) && n > 0 ? n : null; };
+    const put = <F extends MetricField>(f: F, v: Metrics[F] | null, key: MetricKey) => {
+      if (m[f] != null || v == null) return;
+      m[f] = v as Metrics[F];
+      m.src![f] = { from, at: e(key)!.at, by: e(key)!.by };
+    };
+    put('followers', num('followers'), 'followers');
+    put('medianViews', num('medianViews'), 'medianViews');
+    put('er', num('er'), 'er');
+    put('gmv', num('gmv'), 'gmv');
+    put('ecVideos', num('ecVideos'), 'ecVideos');
+    put('unitsSold', num('unitsSold'), 'unitsSold');
+    put('aov', num('aov'), 'aov');
+    put('female', num('female'), 'female');
+    const ages = (['age18_24', 'age25_34', 'age35plus'] as const).map(num);
+    const ageKey = (['age18_24', 'age25_34', 'age35plus'] as const).find((x) => num(x) != null);
+    if (ageKey) put('ages', { '18-24': ages[0] ?? 0, '25-34': ages[1] ?? 0, '35-44': ages[2] ?? 0 }, ageKey);
+    const region = e('regionName')?.v;
+    if (typeof region === 'string' && region.trim() && num('regionShare') != null) put('locations', [{ name: region.trim(), share: num('regionShare')! }], 'regionShare');
+  }
+  return m;
+}
 
 /** Lịch sử với UpBase theo handle TikTok chính (booking Lark) và kocId (job, rating, đánh giá kênh, kết quả sau air). */
 async function loadHistories(handles: string[], kocIds: string[]) {
@@ -202,7 +239,7 @@ export async function loadSubjects(ctx: Context, handles?: string[]): Promise<Su
     return {
       platform, handle, name: k?.nickname ?? k?.name ?? w?.nickname ?? handle, kocId: k?.id ?? null, avatarUrl: k?.avatarUrl ?? w?.avatarUrl ?? null,
       kl: k?.kl ?? k?.klAuto ?? null, niche: k?.niche ?? null, blacklisted: k?.blacklisted ?? false, blacklistReason: k?.blacklistReason ?? null,
-      rateCard: k?.rateCard ?? null, metrics: w ? metricsFromWarehouse(w) : k ? metricsFromKoc(k) : null,
+      rateCard: k?.rateCard ?? null, metrics: mergeMetrics(w ? metricsFromWarehouse(w) : k ? metricsFromKoc(k) : null, k?.metrics),
       history: hist(historyKey(key), k?.id ?? null), kwHits: w ? keywordHits(w, ctx.keywords) : [],
     };
   });

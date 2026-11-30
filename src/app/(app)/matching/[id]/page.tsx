@@ -11,17 +11,23 @@ import type { Finding, ScoreResult } from '@/lib/matching/engine';
 import { topVideosOf } from '@/lib/matching/data';
 import { contentChecksFor, matchRuns } from '@/lib/matching/run';
 import {
-  criterion, DECISIONS, hasRequired, KL_LEVELS, KO, koLabel, OBJECTIVE_LABEL, parseNeeds, parseRules, parseSlots, STAGE_ORDER, STAGES, STEP_PICKED, STEP_WORKING, STEPS,
+  criterion, DECISIONS, KL_LEVELS, KO, koLabel, OBJECTIVE_LABEL, parseNeeds, parseRules, parseSlots, STAGE_ORDER, STAGES, STEP_PICKED, STEP_WORKING, STEPS,
   type Declare, type Outcome, type Stage,
 } from '@/lib/matching/spec';
 import { warehouseStatus } from '@/lib/warehouse/creatorSync';
 import { can, requireUser } from '@/lib/auth/session';
 import { approve, deleteBrief, pick, restoreCandidate, runNow, toListing, unshortlist } from '../actions';
 import { AiBriefBox, BriefForm } from '../BriefForm';
-import { channelUrl, currentStep, Findings, FitCell, KocCell, StageChip, Stepper, TierChip, Todo, Total, type CandData } from '../parts';
+import { channelUrl, currentStep, Findings, KocCell, StageChip, Stepper, TierChip, Todo, Total, type CandData } from '../parts';
 import { CandidateDialog, type Mode } from './CandidateDialog';
+import { SelectAll } from '@/components/SelectAll';
 
-type Search = { step?: string; c?: string; m?: string; page?: string; q?: string; src?: string; code?: string; stage?: string; sort?: string; msg?: string; err?: string; edit?: string };
+type Search = {
+  step?: string; c?: string; m?: string; page?: string; q?: string; src?: string; code?: string; stage?: string; sort?: string; msg?: string; err?: string; edit?: string;
+  /** Lọc nhanh: follower từ–đến, nhóm tuổi follower chính + % tối thiểu, % follower nữ tối thiểu, đủ điểm hay còn thiếu. */
+  fmin?: string; fmax?: string; age?: string; agemin?: string; female?: string; done?: string;
+};
+const QUICK = ['fmin', 'fmax', 'age', 'agemin', 'female', 'done'] as const;
 const PER = 50;
 const hhmm = (d: Date) => d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Ho_Chi_Minh' });
 /** Link cũ theo 10 bước (bookmark, listing) → bước mới. */
@@ -49,7 +55,7 @@ export default async function BriefPage({ params, searchParams }: { params: Prom
     ? Object.fromEntries(Object.entries(STEP_PICKED).map(([k, st]) => [k, st.reduce((x, y) => x + (n[y] ?? 0), 0)]))
     : {};
   const page = pageOf(sp.page);
-  const filters = Object.entries({ q: sp.q, src: sp.src, code: sp.code, stage: sp.stage, sort: sp.sort }).filter(([, v]) => v) as [string, string][];
+  const filters = Object.entries({ q: sp.q, src: sp.src, code: sp.code, stage: sp.stage, sort: sp.sort, ...Object.fromEntries(QUICK.map((k) => [k, sp[k]])) }).filter(([, v]) => v) as [string, string][];
   const base = `/matching/${id}?${new URLSearchParams([['step', String(step)], ...(sp.page ? [['page', sp.page]] : []), ...filters])}`;
   const pop = (cid: string, m: Mode) => `${base}&c=${cid}&m=${m}`;
   const listParams = new URLSearchParams([['step', String(step)], ...filters]);
@@ -211,6 +217,20 @@ async function listPage(b: Brief, sp: Search, page: number, exclude: Stage[] = [
   if (sp.src === 'kho') conds.push(Prisma.sql`"kocId" is null`);
   else if (sp.src === 'danhba') conds.push(Prisma.sql`"kocId" is not null`);
   if (sp.stage && sp.stage in STAGES) conds.push(Prisma.sql`stage = ${sp.stage}`);
+  // Lọc nhanh theo số liệu đã lưu kèm ứng viên (data.metrics: kho → Lark → Booker nhập). KOC chưa có số không hiện khi lọc theo số đó.
+  const num = (v?: string) => { const n = Number(v); return v && Number.isFinite(n) && n >= 0 ? n : null; };
+  const fol = Prisma.sql`(data->'metrics'->>'followers')::float`;
+  if (num(sp.fmin) != null) conds.push(Prisma.sql`${fol} >= ${num(sp.fmin)}`);
+  if (num(sp.fmax) != null) conds.push(Prisma.sql`${fol} < ${num(sp.fmax)}`);
+  const age = (k: string) => Prisma.sql`coalesce((data->'metrics'->'ages'->>${k})::float, 0)`;
+  const AGE: Record<string, Prisma.Sql> = {
+    '18-24': age('18-24'), '25-34': age('25-34'), '18-34': Prisma.sql`${age('18-24')} + ${age('25-34')}`,
+    '35+': Prisma.sql`${age('35-44')} + ${age('45-54')} + ${age('55+')}`,
+  };
+  if (sp.age && AGE[sp.age]) conds.push(Prisma.sql`data->'metrics'->'ages' is not null and jsonb_typeof(data->'metrics'->'ages') = 'object' and ${AGE[sp.age]} >= ${(num(sp.agemin) ?? 50) / 100}`);
+  if (num(sp.female) != null) conds.push(Prisma.sql`(data->'metrics'->>'female')::float >= ${num(sp.female)! / 100}`);
+  if (sp.done === 'yes') conds.push(Prisma.sql`(score->>'complete')::boolean is true`);
+  else if (sp.done === 'no') conds.push(Prisma.sql`coalesce((score->>'complete')::boolean, false) = false`);
   if (sp.code) {
     const code = JSON.stringify([{ code: sp.code }]);
     conds.push(Prisma.sql`(knockouts @> ${code}::jsonb or (stage = 'OUT' and flags @> ${code}::jsonb) or "rejectCode" = ${sp.code})`);
@@ -291,8 +311,56 @@ function Filters({ sp, step, codes }: { sp: Search; step: number; codes?: { code
           <option value="">Xếp theo điểm</option><option value="fit">Xếp theo Tone khớp brand</option>
         </select>
       )}
+      {QUICK.map((k) => sp[k] && <input key={k} type="hidden" name={k} value={sp[k]} />)}
       <button className="btn h-8 px-3 text-xs">Lọc</button>
     </form>
+  );
+}
+
+/** Link giữ nguyên bộ lọc hiện tại, đổi vài tham số (về trang 1). */
+const withSp = (sp: Search, step: number, patch: Partial<Search>) => {
+  const p = new URLSearchParams();
+  const keep = { q: sp.q, src: sp.src, code: sp.code, stage: sp.stage, sort: sp.sort, ...Object.fromEntries(QUICK.map((k) => [k, sp[k]])), ...patch };
+  p.set('step', String(step));
+  for (const [k, v] of Object.entries(keep)) if (v) p.set(k, String(v));
+  return `?${p}`;
+};
+const FOLLOWER: [string, string, string][] = [['', '', 'Mọi mức'], ['', '10000', 'Nano < 10K'], ['10000', '50000', 'Micro 10–50K'], ['50000', '200000', 'Mid 50–200K'], ['200000', '1000000', 'Macro 200K–1M'], ['1000000', '', 'Mega ≥ 1M']];
+const AGES: [string, string][] = [['', 'Mọi độ tuổi'], ['18-24', '18–24'], ['25-34', '25–34'], ['18-34', '18–34'], ['35+', 'Từ 35']];
+function Chip({ href, on, children }: { href: string; on: boolean; children: React.ReactNode }) {
+  return <Link href={href} scroll={false} className={`pill h-7 px-2.5 text-xs ${on ? 'bg-accent text-surface' : 'border border-line bg-surface text-ink-2 hover:border-accent'}`}>{children}</Link>;
+}
+/** Lọc nhanh bằng một cú bấm: khoảng follower, nhóm tuổi follower chính, % nữ, đủ điểm hay còn thiếu; ô tự nhập follower từ–đến. */
+function QuickFilters({ sp, step }: { sp: Search; step: number }) {
+  const any = QUICK.some((k) => sp[k]);
+  const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
+    <div className="flex flex-wrap items-center gap-1.5"><span className="w-28 shrink-0 text-xs text-ink-3">{label}</span>{children}</div>
+  );
+  return (
+    <div className="mb-3 space-y-1.5 rounded-md border border-line bg-canvas px-3 py-2.5">
+      <Row label="Follower">
+        {FOLLOWER.map(([lo, hi, label]) => <Chip key={label} href={withSp(sp, step, { fmin: lo, fmax: hi })} on={(sp.fmin ?? '') === lo && (sp.fmax ?? '') === hi}>{label}</Chip>)}
+        <form className="flex items-center gap-1">
+          {Object.entries({ step: String(step), q: sp.q, src: sp.src, code: sp.code, stage: sp.stage, sort: sp.sort, age: sp.age, agemin: sp.agemin, female: sp.female, done: sp.done }).map(([k, v]) => v && <input key={k} type="hidden" name={k} value={v} />)}
+          <input name="fmin" inputMode="numeric" defaultValue={sp.fmin ?? ''} placeholder="từ" aria-label="Follower từ" className="input h-7 w-24 text-xs" />
+          <span className="text-xs text-ink-3">–</span>
+          <input name="fmax" inputMode="numeric" defaultValue={sp.fmax ?? ''} placeholder="đến" aria-label="Follower đến" className="input h-7 w-24 text-xs" />
+          <button className="btn h-7 px-2 text-xs">Áp dụng</button>
+        </form>
+      </Row>
+      <Row label="Tuổi follower chính">
+        {AGES.map(([v, label]) => <Chip key={label} href={withSp(sp, step, { age: v, agemin: v ? sp.agemin ?? '50' : '' })} on={(sp.age ?? '') === v}>{label}</Chip>)}
+        {sp.age && <><span className="ml-2 text-xs text-ink-3">chiếm ít nhất</span>{['30', '50', '70'].map((x) => <Chip key={x} href={withSp(sp, step, { agemin: x })} on={(sp.agemin ?? '50') === x}>{x}%</Chip>)}</>}
+      </Row>
+      <Row label="Follower nữ">
+        {[['', 'Mọi tỉ lệ'], ['50', 'Từ 50%'], ['70', 'Từ 70%'], ['85', 'Từ 85%']].map(([v, label]) => <Chip key={label} href={withSp(sp, step, { female: v })} on={(sp.female ?? '') === v}>{label}</Chip>)}
+      </Row>
+      <Row label="Điểm">
+        {[['', 'Tất cả'], ['yes', 'Đủ điểm'], ['no', 'Còn thiếu mục']].map(([v, label]) => <Chip key={label} href={withSp(sp, step, { done: v })} on={(sp.done ?? '') === v}>{label}</Chip>)}
+        {any && <Link href={withSp(sp, step, Object.fromEntries(QUICK.map((k) => [k, ''])))} scroll={false} className="ml-auto link text-xs">Bỏ lọc nhanh</Link>}
+      </Row>
+      {(sp.age || sp.female) && <p className="text-2xs text-ink-3">Lọc theo tuổi / % nữ chỉ hiện KOC đã có số chân dung follower (từ DWH, Lark hoặc Booker nhập).</p>}
+    </div>
   );
 }
 
@@ -358,6 +426,7 @@ async function FindFilter({ b, me, n, page, pop, listParams, sp }: Ctx) {
     <>
       <Todo briefId={b.id} step={2} />
       <Panel title="KOC hệ thống tìm và lọc" action={<Filters sp={sp} step={2} codes={byCode} />}>
+        <QuickFilters sp={sp} step={2} />
         <Summary step={2} n={n} label="KOC còn lại sau khi lọc" />
         <p className="mb-2 text-xs text-ink-3">
           Nguồn KOC: <b>Trong Danh bạ</b> là KOC lấy từ Lark Base ({fmtNum(src[0]?.ours ?? 0)}); <b>Ngoài Danh bạ</b> là KOC lấy từ DWH của Tech ({fmtNum(src[0]?.dwh ?? 0)}).
@@ -461,6 +530,7 @@ async function ContentCheck({ b, n, page, pop, listParams, sp }: Ctx) {
         </ol>
       </section>
       <Panel title={<>Danh sách KOC <span className="text-[13px] font-normal text-ink-3">· {fmtNum(pool)} đang xét, xếp theo {sp.sort === 'fit' ? 'Tone' : 'điểm'}</span></>} action={<Filters sp={sp} step={3} />}>
+        <QuickFilters sp={sp} step={3} />
         <form action={pick}>
           <ListCtx b={b} step={3} sp={sp} />
           {picked.length > 0 && (
@@ -476,10 +546,10 @@ async function ContentCheck({ b, n, page, pop, listParams, sp }: Ctx) {
               </ul>
             </details>
           )}
-          {pool > 0 && <div className="mb-2 flex flex-wrap items-center justify-end gap-2"><span className="text-xs text-ink-3">Tick nhiều KOC rồi chọn một lần:</span><button className="btn btn-primary h-8 px-3 text-xs">Chọn KOC đã tick</button></div>}
+          {pool > 0 && <div className="mb-2 flex flex-wrap items-center justify-end gap-2"><span className="text-xs text-ink-3">Lọc nhanh ở trên, tick ô đầu bảng để chọn cả trang, rồi:</span><button className="btn btn-primary h-8 px-3 text-xs">Chọn KOC đã tick</button></div>}
           <div className="overflow-x-auto">
             <table className="tbl">
-              <thead><tr><th className="w-8" /><th>KOC</th><th>Video nổi bật</th><th className="text-center">Điểm</th><th>Tone (AI gợi ý)</th><th>Hệ thống gợi ý</th><th /></tr></thead>
+              <thead><tr><th className="w-8">{pool > 0 && <SelectAll />}</th><th>KOC</th><th>Số liệu</th><th>Video nổi bật</th><th className="text-center">Điểm</th><th>Hệ thống gợi ý</th><th /></tr></thead>
               <tbody>
                 {rowsWithDivider(rows, 3, 7, (c, dim) => {
                   const { d, s, flags } = sd(c);
@@ -489,12 +559,12 @@ async function ContentCheck({ b, n, page, pop, listParams, sp }: Ctx) {
                     <tr key={c.id} className={`align-top ${dim}`}>
                       <td>{st === 'POOL' && <input type="checkbox" name="cid" value={c.id} aria-label={`Tick @${c.handle}`} />}</td>
                       <td><KocCell href={pop(c.id, 'detail')} handle={c.handle} platform={c.platform} d={d} kocId={c.kocId} /><ChannelLink c={c} /></td>
+                      <td><Nums d={d} /></td>
                       <td className="max-w-64 text-xs">
                         {(videos.get(`${c.platform}|${c.handle}`) ?? []).slice(0, 2).map((v, i) => <div key={i} className="truncate">{v.url ? <a href={v.url} target="_blank" rel="noreferrer" className="link">{v.title || 'Video'}</a> : v.title}</div>)}
                         {!videos.get(`${c.platform}|${c.handle}`)?.length && <span className="text-ink-3">—</span>}
                       </td>
-                      <td className="text-center"><Total score={s} /><div className="mt-0.5"><TierChip score={s} /></div></td>
-                      <td><FitCell manual={c.manual} /></td>
+                      <td className="text-center"><Total score={s} />{s?.complete !== false && <div className="mt-0.5"><TierChip score={s} /></div>}</td>
                       <td className="max-w-64">{['KO', 'OUT', 'REJECTED'].includes(st) ? <Why c={c} /> : <Findings list={hints} empty="Không thấy gì bất thường" />}</td>
                       <td>
                         <Act>
@@ -573,32 +643,43 @@ async function Quote({ b, n, page, pop, listParams, sp }: Ctx) {
   );
 }
 
-// ---------------------------------------------------------------- Bước 5. Chấm điểm: KOC đủ dữ liệu / chưa đủ dữ liệu
-/** Tiêu chí công thức thiếu số liệu (điểm lưu trước khi có cờ gap thì suy từ tiêu chí auto chưa có điểm). */
-const gapsOf = (s: ScoreResult | null) => (s?.groups ?? []).flatMap((g) => g.parts).filter((p) => (p.gap ?? (criterion(p.id)?.auto && p.score == null)) && !p.manual);
+// ---------------------------------------------------------------- Bước 5. Chấm điểm: KOC đủ điểm / còn thiếu mục
+/** Mục còn thiếu của KOC (điểm lưu trước khi bỏ tạm tính thì suy từ tiêu chí chưa có điểm). */
+const missingOf = (s: ScoreResult | null) => s?.missing ?? (s?.groups ?? []).flatMap((g) => g.parts).filter((p) => p.score == null && !p.na).map((p) => ({ id: p.id, label: p.label, data: !!criterion(p.id)?.auto }));
 function ToneCell({ manual }: { manual: unknown }) {
   const a3 = ((manual ?? {}) as Record<string, { score: number; by?: string }>).A3;
-  if (hasRequired(manual)) return <b className="tabular-nums">{a3!.score}/5</b>;
+  if (a3 && a3.by !== 'AI') return <b className="tabular-nums">{a3.score}/5</b>;
   return <span className="text-xs font-medium text-critical">Chưa chấm{a3?.by === 'AI' ? ` · AI gợi ý ${a3.score}/5` : ''}</span>;
+}
+function MissingCell({ s }: { s: ScoreResult | null }) {
+  const miss = missingOf(s);
+  if (!miss.length) return <span className="text-xs text-positive">Đủ mục</span>;
+  const data = miss.filter((x) => x.data), eye = miss.filter((x) => !x.data);
+  // Gọn: hai nhãn đếm, tên từng mục khi di chuột (mở popup Chấm điểm để làm).
+  return (
+    <div className="flex flex-wrap gap-1">
+      {data.length > 0 && <span className="pill bg-critical-soft text-critical" title={data.map((x) => x.label).join('\n')}>Nhập {data.length} số liệu</span>}
+      {eye.length > 0 && <span className="pill bg-warning-soft text-warning" title={eye.map((x) => x.label).join('\n')}>Chấm mắt {eye.length} mục</span>}
+    </div>
+  );
 }
 async function Scoring({ b, pop }: Ctx) {
   if (!b.ranAt) return <><Todo briefId={b.id} step={5} /><NotRun /></>;
   const rows = await db.matchCandidate.findMany({ where: { briefId: b.id, stage: { in: ['SHORTLIST', 'CONFIRMED', 'APPROVED'] } }, orderBy: [{ total: { sort: 'desc', nulls: 'last' } }], take: 500 });
-  const full = rows.filter((c) => !gapsOf(sd(c).s).length);
-  const partial = rows.filter((c) => gapsOf(sd(c).s).length);
-  const head = <tr><th>KOC</th><th className="text-center">Điểm</th><th>Đánh giá</th><th>Tone khớp brand</th><th>{'Ô cần điền'}</th><th /></tr>;
-  const row = (c: MatchCandidate, gaps: boolean) => {
+  const full = rows.filter((c) => !missingOf(sd(c).s).length);
+  const partial = rows.filter((c) => missingOf(sd(c).s).length);
+  const head = <tr><th>KOC</th><th className="text-center">Điểm</th><th>Đánh giá</th><th>Tone khớp brand</th><th>Còn thiếu</th><th /></tr>;
+  const row = (c: MatchCandidate) => {
     const { d, s } = sd(c);
-    const miss = gapsOf(s);
-    const tone = hasRequired(c.manual);
+    const n = missingOf(s).length;
     return (
       <tr key={c.id} className="align-top">
         <td><KocCell href={pop(c.id, 'detail')} handle={c.handle} platform={c.platform} d={d} kocId={c.kocId} /><div className="mt-0.5"><StageChip stage={c.stage} /></div></td>
         <td className="text-center"><Total score={s} /></td>
         <td><TierChip score={s} /></td>
         <td><ToneCell manual={c.manual} /></td>
-        <td className="max-w-72 text-xs">{gaps ? <span className="text-critical">{miss.map((p) => p.label).join(', ')}</span> : <span className="text-ink-3">Hệ thống tự tính đủ</span>}</td>
-        <td><Act><Link href={pop(c.id, 'score')} scroll={false} className={`${sm} ${gaps || !tone ? 'btn-primary' : ''}`}>{gaps ? 'Điền bổ sung' : tone ? 'Xem điểm' : 'Chấm Tone'}</Link></Act></td>
+        <td><MissingCell s={s} /></td>
+        <td><Act><Link href={pop(c.id, 'score')} scroll={false} className={`${sm} ${n ? 'btn-primary' : ''}`}>{n ? `Chấm điểm (${n} mục)` : 'Xem điểm'}</Link></Act></td>
       </tr>
     );
   };
@@ -607,13 +688,12 @@ async function Scoring({ b, pop }: Ctx) {
       <Todo briefId={b.id} step={5} />
       {!rows.length && <p className="rounded-lg border border-dashed border-line bg-surface px-5 py-10 text-center text-ink-3">Chưa có KOC nào được chọn. Chọn KOC ở bước 3 trước.</p>}
       {rows.length > 0 && <>
-        <Panel title={<>KOC đủ dữ liệu <span className="text-[13px] font-normal text-ink-3">· hệ thống tự tính điểm · {full.length} KOC</span></>}>
-          <p className="mb-2 text-xs text-ink-3">B2C chỉ cần chấm <b className="text-critical">Tone khớp brand</b> (bắt buộc). Các mục cảm nhận khác bỏ trống thì tính 3 điểm.</p>
-          <div className="overflow-x-auto"><table className="tbl"><thead>{head}</thead><tbody>{full.map((c) => row(c, false))}{!full.length && <Empty cols={6} />}</tbody></table></div>
+        <Panel title={<>Còn thiếu mục <span className="text-[13px] font-normal text-ink-3">· chưa có điểm chính thức · {partial.length} KOC</span></>}>
+          <p className="mb-2 text-xs text-ink-3">Bấm <b>Chấm điểm</b>: nhập số liệu còn thiếu (tìm trên TikTok Shop Affiliate, kênh KOC hoặc hỏi KOC; lưu vào hồ sơ KOC, lần sau tự hiện) và chấm 1–5 các mục xem bằng mắt. Không có điểm tạm tính: đủ mục mới có điểm chính thức và Lead mới duyệt được. <Link href="/scoring" className="link">Cơ chế tính điểm ↗</Link></p>
+          <div className="overflow-x-auto"><table className="tbl"><thead>{head}</thead><tbody>{partial.map(row)}{!partial.length && <Empty cols={6} />}</tbody></table></div>
         </Panel>
-        <Panel title={<>KOC chưa đủ dữ liệu <span className="text-[13px] font-normal text-ink-3">· B2C điền bổ sung theo cảm nhận · {partial.length} KOC</span></>}>
-          <p className="mb-2 text-xs text-ink-3">Ô màu đỏ là mục kho chưa có số liệu: bấm <b>Điền bổ sung</b> và chấm 1–5 theo cảm nhận. Điền đủ thì hệ thống tính điểm theo điểm B2C; ô bỏ trống tính 3 điểm, riêng Tone khớp brand bắt buộc.</p>
-          <div className="overflow-x-auto"><table className="tbl"><thead>{head}</thead><tbody>{partial.map((c) => row(c, true))}{!partial.length && <Empty cols={6} />}</tbody></table></div>
+        <Panel title={<>Đủ điểm <span className="text-[13px] font-normal text-ink-3">· điểm chính thức · {full.length} KOC</span></>}>
+          <div className="overflow-x-auto"><table className="tbl"><thead>{head}</thead><tbody>{full.map(row)}{!full.length && <Empty cols={6} />}</tbody></table></div>
         </Panel>
       </>}
     </>
@@ -624,7 +704,7 @@ async function Scoring({ b, pop }: Ctx) {
 async function Approve({ b, me, n, page, pop, listParams, sp }: Ctx) {
   const [{ rows, total }, fill, quoted, batches] = await Promise.all([
     listPage(b, sp, page), slotFill(b, ['APPROVED']),
-    db.matchCandidate.findMany({ where: { briefId: b.id, stage: { in: ['CONFIRMED', 'APPROVED'] } }, select: { stage: true, declare: true, data: true, manual: true } }),
+    db.matchCandidate.findMany({ where: { briefId: b.id, stage: { in: ['CONFIRMED', 'APPROVED'] } }, select: { stage: true, declare: true, data: true, score: true } }),
     db.listingBatch.findMany({ where: { OR: [{ briefId: b.id }, ...(b.brand ? [{ brand: b.brand, briefId: null, NOT: { id: { startsWith: 'lark-' } } }] : [])] }, orderBy: { updatedAt: 'desc' }, take: 20, select: { id: true, name: true, month: true, briefId: true, _count: { select: { items: true } } } }),
   ]);
   const approved = quoted.filter((c) => c.stage === 'APPROVED');
@@ -633,7 +713,7 @@ async function Approve({ b, me, n, page, pop, listParams, sp }: Ctx) {
   const allowed = can(me, 'match.approve');
   const over = b.feeCap ? quoted.filter((c) => (((c.declare ?? {}) as Declare).quote ?? 0) > b.feeCap!).length : 0;
   const waiting = n.CONFIRMED ?? 0, approvedN = n.APPROVED ?? 0;
-  const ready = quoted.filter((c) => c.stage === 'CONFIRMED' && hasRequired(c.manual)).length;
+  const ready = quoted.filter((c) => c.stage === 'CONFIRMED' && (c.score as ScoreResult | null)?.complete).length;
   const linked = batches.filter((x) => x.briefId === b.id);
   return (
     <>
@@ -677,7 +757,7 @@ async function Approve({ b, me, n, page, pop, listParams, sp }: Ctx) {
           <input type="hidden" name="briefId" value={b.id} />
           {allowed && waiting > 0 && (
             <div className="mb-2 flex flex-wrap items-center justify-end gap-2">
-              {ready < waiting && <span className="text-xs text-critical">{waiting - ready} KOC chưa chấm Tone khớp brand: chưa duyệt được.</span>}
+              {ready < waiting && <span className="text-xs text-critical">{waiting - ready} KOC chưa đủ điểm (còn mục chưa nhập / chưa chấm): chưa duyệt được.</span>}
               <button name="action" value="all" disabled={!ready} className="btn btn-primary h-8 px-3 text-xs">Duyệt toàn bộ ({ready} KOC)</button>
             </div>
           )}
@@ -688,7 +768,7 @@ async function Approve({ b, me, n, page, pop, listParams, sp }: Ctx) {
                 {rowsWithDivider(rows, 6, 6, (c, dim) => {
                   const { d, s } = sd(c);
                   const st = c.stage as Stage;
-                  const tone = hasRequired(c.manual);
+                  const left = missingOf(s).length;
                   return (
                     <tr key={c.id} className={`align-top ${dim}`}>
                       <td><KocCell href={pop(c.id, 'detail')} handle={c.handle} platform={c.platform} d={d} kocId={c.kocId} /><div className="mt-0.5"><StageChip stage={st} /></div></td>
@@ -699,9 +779,9 @@ async function Approve({ b, me, n, page, pop, listParams, sp }: Ctx) {
                       <td>
                         <Act>
                           {allowed && st === 'CONFIRMED' && <>
-                            {tone
+                            {!left
                               ? <button name="row" value={`approve|${c.id}`} className={`${sm} btn-primary`}>Duyệt</button>
-                              : <Link href={pop(c.id, 'score')} scroll={false} className={sm} title="Cần chấm Tone khớp brand trước khi duyệt">Chấm Tone</Link>}
+                              : <Link href={pop(c.id, 'score')} scroll={false} className={sm} title="Cần đủ mục mới duyệt được">Chấm nốt ({left} mục)</Link>}
                             <Link href={pop(c.id, 'reject')} scroll={false} className={sm}>Loại</Link>
                           </>}
                           {allowed && st === 'APPROVED' && <button name="row" value={`return|${c.id}`} className="link text-xs">Bỏ duyệt</button>}

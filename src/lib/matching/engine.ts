@@ -4,7 +4,7 @@
 import { CANCELLED } from '../booking/jobs';
 import { brandKey } from '../booking/listing';
 import {
-  ASSUMED_SCORE, band, BANDS, criteriaFor, REQUIRED_MANUAL, GROUP0, GROUPS, KL_LEVELS, tierOf, WEIGHTS, COMMON_BANNED,
+  band, BANDS, criteriaFor, INCOMPLETE, REQUIRED_MANUAL, GROUP0, GROUPS, KL_LEVELS, tierOf, WEIGHTS, COMMON_BANNED,
   type BrandRules, type Channel, type Criterion, type Declare, type Group, type Manual,
 } from './spec';
 
@@ -16,7 +16,17 @@ export type Metrics = {
   unitsSold: number | null; gmv: number | null; gpm: number | null; aov: number | null; female: number | null;
   ages: Record<string, number> | null; locations: Share[] | null; categories: Share[] | null;
   brandCount: number | null; brands: string[]; castFee: number | null; products: number | null; topVideos: Video[];
+  /** Nguồn từng số (kho / Danh bạ / Lark / Booker nhập) và ngày, để hiện cạnh con số. */
+  src?: Partial<Record<MetricField, MetricSrc>>;
 };
+export type MetricField = 'followers' | 'medianViews' | 'er' | 'gmv' | 'ecVideos' | 'unitsSold' | 'aov' | 'female' | 'ages' | 'locations' | 'categories' | 'videos30';
+export type MetricSrc = { from: 'DWH' | 'Danh bạ' | 'Lark' | 'Booker'; at: string | null; by?: string };
+/** Số liệu mỗi tiêu chí máy tính dùng: để ghi nguồn điểm. */
+const CRIT_FIELDS: Record<string, MetricField[]> = {
+  A1: ['female', 'ages', 'locations'], A2: ['categories'], B1: ['followers', 'medianViews'], B2: ['er'], C1: ['gmv', 'ecVideos'],
+  E1: ['medianViews'], TE1: ['medianViews'], G0_REGION: ['locations'], G0_AFFORD: ['aov'], G0_FREQ: ['videos30'], G0_LIFESTYLE: ['ecVideos', 'videos30'],
+};
+const srcLabel = (x: MetricSrc) => (x.from === 'Booker' ? `Booker${x.by ? ` ${x.by}` : ''} nhập` : x.from) + (x.at ? ` · ${new Date(x.at).toLocaleDateString('vi-VN')}` : '');
 export type PastBooking = { code: string; brand: string | null; airDate: Date | null; planAirDate: Date | null; planMonth: string | null; cost: number | null; slaLate: boolean; views30: number | null; gmv30: number | null };
 export type PastJob = { brandKey: string; stage: string; deadline: Date | null; submittedAt: Date | null; createdAt: Date };
 export type History = {
@@ -237,23 +247,25 @@ export function declareKnockouts(ctx: Context, d: Declare): Finding[] {
 
 // ---------------------------------------------------------------- Chấm điểm
 /**
- * auto: tiêu chí công thức; assumed: ô trống (thiếu số liệu / B2C chưa chấm) nên tạm tính ASSUMED_SCORE;
- * gap: tiêu chí công thức thiếu số liệu (B2C điền bổ sung được); required: mục bắt buộc B2C chấm mà chưa chấm.
+ * auto: tiêu chí máy tính; manual: Booker chấm; missing: còn thiếu (chưa có số liệu / Booker chưa chấm), không cộng điểm;
+ * gap: tiêu chí máy tính thiếu số liệu (Booker nhập số hoặc chấm cảm nhận); required: mục bắt buộc Booker chấm;
+ * na: không áp dụng cho KOC này (VD chưa có rating), không tính và không thiếu; src: nguồn số liệu của điểm.
  */
-export type Part = { id: string; label: string; score: number | null; value: string | null; manual?: boolean; must?: boolean; auto?: boolean; assumed?: boolean; gap?: boolean; required?: boolean };
+export type Part = { id: string; label: string; score: number | null; value: string | null; manual?: boolean; must?: boolean; auto?: boolean; missing?: boolean; gap?: boolean; required?: boolean; na?: boolean; src?: string; why?: string };
 export type GroupResult = { group: Group; weight: number; score: number | null; parts: Part[]; note?: string };
 export type ScoreResult = {
   groups: GroupResult[]; total: number | null; coverage: number; tier: string; tone: string; recommend: string | null; action: string;
   mustFail: string[]; strengths: string[]; weaknesses: string[];
-  /** Số tiêu chí công thức thiếu số liệu (0 = KOC đủ dữ liệu); số ô B2C còn trống; mục bắt buộc chưa chấm. */
-  dataGaps: number; blanks: number; missingRequired: string[];
+  /** Đủ mọi mục thì điểm chính thức. missing: mục còn thiếu (data = thiếu số liệu, Booker nhập số hoặc chấm; còn lại Booker chấm bằng mắt). */
+  complete: boolean; missing: { id: string; label: string; data: boolean }[]; filled: number; needed: number;
 };
 
 /** Điểm tự động một tiêu chí: [điểm | null, giá trị hiển thị]. */
 function autoScore(id: string, s: Subject, ctx: Context, kl: string | null, d: Declare): [number | null, string | null] {
   const m = s.metrics;
   const p = ctx.product;
-  const bm = (kl && ctx.benchmarks[kl]?.n ? ctx.benchmarks[kl] : null) ?? ctx.benchmarks['*'];
+  const bmKl = kl && ctx.benchmarks[kl]?.n ? kl : null; // cấp KOC không có mẫu (hoặc không phải KL1–7) thì so với mức chuẩn chung
+  const bm = bmKl ? ctx.benchmarks[bmKl] : ctx.benchmarks['*'];
   switch (id) {
     case 'A1': {
       if (!p) return [null, 'Đợt chưa chọn SKU'];
@@ -282,7 +294,7 @@ function autoScore(id: string, s: Subject, ctx: Context, kl: string | null, d: D
       if (m?.gmv == null || !m.ecVideos) return [null, m?.ecVideos === 0 ? 'Không có video gắn giỏ' : null];
       const per = m.gmv / m.ecVideos;
       if (!bm?.gmvPerVideo) return [null, `${money(per)} / video (chưa có benchmark)`];
-      return [band(per / bm.gmvPerVideo, BANDS.C1), `${money(per)} / video = ${pct(per / bm.gmvPerVideo)} benchmark ${kl ?? 'chung'}`];
+      return [band(per / bm.gmvPerVideo, BANDS.C1), `${money(per)} / video = ${pct(per / bm.gmvPerVideo)} benchmark ${bmKl ?? 'chung'}`];
     }
     case 'C2': {
       const aired = s.history.bookings.filter((b) => b.airDate);
@@ -298,11 +310,11 @@ function autoScore(id: string, s: Subject, ctx: Context, kl: string | null, d: D
       const cpv = price / m.medianViews;
       if (id === 'TE1') return [band(cpv, BANDS.TE1), `${money(cpv)} / view (${source})`];
       if (!bm?.cpv) return [null, `CPV ${money(cpv)} (chưa có benchmark)`];
-      return [band(cpv / bm.cpv, BANDS.E1), `CPV ${money(cpv)} = ${(cpv / bm.cpv).toFixed(2).replace('.', ',')}× benchmark ${kl ?? 'chung'} (${source})`];
+      return [band(cpv / bm.cpv, BANDS.E1), `CPV ${money(cpv)} = ${(cpv / bm.cpv).toFixed(2).replace('.', ',')}× benchmark ${bmKl ?? 'chung'} (${source})`];
     }
     case 'E2': {
       const last3 = [...s.history.ratings].sort((a, b) => +b.at - +a.at).slice(0, 3);
-      if (!last3.length) return [3, 'Chưa có rating, KOC mới tính 3 điểm'];
+      if (!last3.length) return [null, 'Chưa có rating: không tính'];
       const v = avg(last3.map((r) => r.stars))!;
       return [band(v, BANDS.E2), `${v.toFixed(1).replace('.', ',')} sao (${last3.length} job gần nhất)`];
     }
@@ -344,51 +356,53 @@ function part(c: Criterion, s: Subject, ctx: Context, kl: string | null, d: Decl
   const [auto, value] = c.auto ? autoScore(c.id, s, ctx, kl, d) : [null, null];
   const mm = manual[c.id];
   const gap = c.auto && auto == null;
-  // Điểm AI chỉ là gợi ý: không tính như B2C chấm.
-  if (mm && mm.by !== 'AI') return { id: c.id, label: c.label, score: mm.score, value: mm.note ? `B2C: ${mm.note}` : 'B2C chấm', manual: true, auto: c.auto, gap };
-  if (c.auto && !gap) return { id: c.id, label: c.label, score: auto, value, auto: true };
+  const srcs = [...new Set((CRIT_FIELDS[c.id] ?? []).map((f) => s.metrics?.src?.[f]).filter((x): x is MetricSrc => !!x).map(srcLabel))];
+  const src = srcs.length ? srcs.join(', ') : undefined;
+  // Điểm AI chỉ là gợi ý: không tính như Booker chấm.
+  if (mm && mm.by !== 'AI') return { id: c.id, label: c.label, score: mm.score, value: mm.note ? `Booker: ${mm.note}` : 'Booker chấm', manual: true, auto: c.auto, gap, why: gap ? value ?? undefined : undefined };
+  if (c.auto && !gap) return { id: c.id, label: c.label, score: auto, value, auto: true, src };
+  if (c.id === 'E2' && value?.startsWith('Chưa có rating')) return { id: c.id, label: c.label, score: null, value, auto: true, na: true };
   const ai = mm ? `AI gợi ý ${mm.score}/5${mm.note ? `: ${mm.note}` : ''}` : null;
-  if (REQUIRED_MANUAL.includes(c.id)) return { id: c.id, label: c.label, score: null, value: ai ?? 'Chưa chấm (bắt buộc)', required: true };
-  return { id: c.id, label: c.label, score: ASSUMED_SCORE, value: `${gap ? value ?? 'Thiếu số liệu' : ai ?? 'Chưa chấm'}: tạm tính ${ASSUMED_SCORE}`, auto: c.auto, assumed: true, gap };
+  return {
+    id: c.id, label: c.label, score: null, value: gap ? value ?? 'Thiếu số liệu' : ai ?? 'Chưa chấm', auto: c.auto, gap, missing: true,
+    required: REQUIRED_MANUAL.includes(c.id) || undefined,
+  };
 }
 
 export function scoreSubject(s: Subject, ctx: Context, kl: string | null, d: Declare, manual: Manual): ScoreResult {
   const weights = WEIGHTS[ctx.channel];
   const groups: GroupResult[] = [];
-  const mean = (parts: Part[]) => { const v = avg(parts.map((p) => p.score).filter((x): x is number => x != null)); return v == null ? null : Math.round(v * 10) / 10; };
+  const mean = (parts: Part[]) => { const v = avg(parts.filter((p) => !p.na && !p.must).map((p) => p.score).filter((x): x is number => x != null)); return v == null ? null : Math.round(v * 10) / 10; };
   for (const g of GROUPS) {
     if (g === 'G0') continue;
     const parts = criteriaFor(g, ctx.channel).map((c) => part(c, s, ctx, kl, d, manual));
     groups.push({ group: g, weight: weights[g], score: mean(parts), parts });
   }
-  // Nhóm 0: brand chọn 3–5 tiêu chí (I-27); không chọn thì lấy điểm trung bình nhóm A.
-  const a = groups.find((x) => x.group === 'A')!;
+  // Nhóm 0: brand chọn 3–5 tiêu chí (I-27); không chọn thì nhóm này không tính, trọng số chia lại cho các nhóm còn lại.
   const mustFail: string[] = [];
   if (ctx.rules.group0.length) {
     const parts = ctx.rules.group0.map((g) => ({ ...part(GROUP0.find((c) => c.id === g.id)!, s, ctx, kl, d, manual), must: g.mode === 'must' }));
     for (const p of parts) if (p.must && p.score != null && p.score < 3) mustFail.push(`${p.label} ${p.score}/5`);
     // Tiêu chí "Bắt buộc" chỉ dùng để lọc; điểm nhóm 0 = TB các tiêu chí "Cộng điểm" (doc: thư viện nhóm 0).
     const scored = parts.filter((p) => !p.must);
-    groups.unshift({ group: 'G0', weight: weights.G0, score: scored.length ? mean(scored) : a.score, parts, note: scored.length ? undefined : 'Brand chỉ chọn tiêu chí bắt buộc: điểm nhóm lấy theo "Hợp brand & tệp khách"' });
-  } else groups.unshift({ group: 'G0', weight: weights.G0, score: a.score, parts: [], note: 'Brand chưa chọn yêu cầu riêng: lấy điểm theo "Hợp brand & tệp khách"' });
+    groups.unshift({ group: 'G0', weight: weights.G0, score: scored.length ? mean(scored) : null, parts, note: scored.length ? undefined : 'Brand chỉ chọn tiêu chí bắt buộc: nhóm chỉ dùng để lọc, không tính điểm' });
+  } else groups.unshift({ group: 'G0', weight: weights.G0, score: null, parts: [], note: 'Brand chưa chọn yêu cầu riêng: nhóm này không tính, trọng số chia lại cho các nhóm còn lại' });
 
-  // Độ phủ: phần trọng số có số liệu thật hoặc đã được chấm (mục tạm tính không tính).
-  const filled = (gr: GroupResult) => {
-    const ps = gr.parts.length ? gr.parts.filter((p) => !p.must) : a.parts;
-    return ps.length ? ps.filter((p) => p.score != null && !p.assumed).length / ps.length : 0;
-  };
+  // Tổng trên các nhóm đã có điểm (nhóm chưa có mục nào thì bỏ ra, chia lại trọng số). Chưa đủ mục thì là điểm tạm để xếp hạng.
   const scored = groups.filter((g) => g.score != null);
   const wSum = scored.reduce((x, g) => x + g.weight, 0);
   const total = wSum ? Math.round((scored.reduce((x, g) => x + (g.score! / 5) * g.weight, 0) / wSum) * 1000) / 10 : null;
-  const coverage = Math.round(groups.reduce((x, g) => x + g.weight * filled(g), 0)) / 100;
-  const fail = { label: 'Không hợp tác', tone: 'bg-critical-soft text-critical', recommend: null, action: 'Ghi lý do (mã K hoặc nhóm điểm thấp) vào lịch sử KOC' };
-  const t = mustFail.length ? fail : tierOf(total ?? 0);
   const flat = groups.flatMap((g) => g.parts);
-  const all = flat.filter((p) => p.score != null && !p.must && !p.assumed);
+  const counted = flat.filter((p) => !p.na);
+  const missing = flat.filter((p) => p.missing).map((p) => ({ id: p.id, label: p.label, data: !!p.gap }));
+  const filledN = counted.filter((p) => p.score != null).length;
+  const complete = !missing.length && total != null;
+  const fail = { label: 'Không hợp tác', tone: 'bg-critical-soft text-critical', recommend: null, action: 'Ghi lý do (mã K hoặc nhóm điểm thấp) vào lịch sử KOC' };
+  const t = mustFail.length ? fail : complete ? tierOf(total!) : INCOMPLETE;
+  const all = flat.filter((p) => p.score != null && !p.must && !p.na);
   return {
-    groups, total, coverage, tier: t.label, tone: t.tone, recommend: t.recommend, action: t.action, mustFail,
-    dataGaps: flat.filter((p) => p.gap && !p.manual).length, blanks: flat.filter((p) => p.assumed).length,
-    missingRequired: [...new Set(flat.filter((p) => p.required).map((p) => p.label))],
+    groups, total, coverage: counted.length ? Math.round((filledN / counted.length) * 100) / 100 : 0, tier: t.label, tone: t.tone, recommend: t.recommend, action: t.action, mustFail,
+    complete, missing, filled: filledN, needed: counted.length,
     strengths: all.filter((p) => p.score! >= 4).sort((x, y) => y.score! - x.score!).slice(0, 3).map((p) => `${p.label} ${p.score}/5`),
     weaknesses: all.filter((p) => p.score! <= 2).sort((x, y) => x.score! - y.score!).slice(0, 3).map((p) => `${p.label} ${p.score}/5`),
   };

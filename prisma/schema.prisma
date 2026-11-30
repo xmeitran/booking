@@ -52,6 +52,7 @@ model Koc {
   zalo       String?
   email      String?
   rateCard   Int?     // giá tham khảo / video, VND
+  metrics    Json     @default("{}") // số liệu bổ sung: { lark: {...}, booker: {...} } (spec.ts KocMetrics), dùng khi kho thiếu
   note       String?
   picId      String?
   pic        User?    @relation(fields: [picId], references: [id], onDelete: SetNull)

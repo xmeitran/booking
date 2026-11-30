@@ -12,7 +12,7 @@ import { can, requireUser } from '@/lib/auth/session';
 import { addNote, closeFollowUp, mergeKoc } from '../actions';
 import { ALL_BRANDS_SCOPE, isCoop, legalProfilesOf, reviewSummary, VERDICTS, type LegalType } from '@/lib/koc/kocDirectory';
 import { LegalDialog, LegalSection } from './legal';
-import { koLabel, STAGES, type Stage } from '@/lib/matching/spec';
+import { koLabel, METRIC_INPUTS, STAGES, STALE_DAYS, type KocMetrics, type Stage } from '@/lib/matching/spec';
 
 
 export default async function KocPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ merge?: string; lp?: string; type?: string; reveal?: string }> }) {
@@ -250,6 +250,32 @@ export default async function KocPage({ params, searchParams }: { params: Promis
           </div>
         </Section>
       </div>
+
+      {(() => {
+        // Số liệu đồng bộ từ Lark (3.4 KOCs tổng hợp) và Booker tự nhập ở Creator matching: dùng khi DWH thiếu, mọi đợt dùng lại.
+        const km = (koc.metrics ?? {}) as KocMetrics;
+        const rows = METRIC_INPUTS.flatMap((x) => (['booker', 'lark'] as const).flatMap((src) => {
+          const e = km[src]?.[x.key];
+          return e ? [{ x, src, e }] : [];
+        }));
+        if (!rows.length) return null;
+        const show = (v: number | string, unit: string) => (typeof v === 'string' ? v : unit === '%' ? fmtPct(v) : unit === '₫' ? fmtVnd(v) : fmtNum(v));
+        return (
+          <Section title="Số liệu bổ sung" meta={`Dùng khi DWH thiếu số; Booker nhập ở bước Chấm điểm của Creator matching, quá ${STALE_DAYS} ngày nên cập nhật`}>
+            <dl className="grid gap-x-6 gap-y-2 text-[13px] sm:grid-cols-3">
+              {rows.map(({ x, src, e }) => {
+                const old = src === 'booker' && Date.now() - +new Date(e.at) > STALE_DAYS * 86_400_000;
+                return (
+                  <div key={`${src}-${x.key}`}>
+                    <dt className="text-xs text-ink-3">{x.label}</dt>
+                    <dd className="tabular-nums">{show(e.v, x.unit)} <span className={`text-2xs ${old ? 'text-warning' : 'text-ink-3'}`}>{src === 'booker' ? `Booker${e.by ? ` ${e.by}` : ''} nhập` : 'Lark'} · {fmtDate(new Date(e.at))}{old ? ' · nên cập nhật' : ''}</span></dd>
+                  </div>
+                );
+              })}
+            </dl>
+          </Section>
+        );
+      })()}
 
       <Section
         title="Hợp tác với UpBase"

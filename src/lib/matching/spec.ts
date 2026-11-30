@@ -10,7 +10,7 @@ export const STEPS = [
   { n: 2, title: 'Tìm & Lọc KOC', hint: 'Hệ thống tìm KOC và tự loại KOC không hợp', todo: 'Hệ thống tìm KOC trong Danh bạ (lấy từ Lark Base) và ngoài Danh bạ (DWH của Tech), rồi tự loại KOC không hợp. Xem lý do loại; KOC bị loại sai thì Lead bấm "Giữ lại".' },
   { n: 3, title: 'Kiểm tra nội dung', hint: 'Xem kênh: Chọn, Loại hoặc Xem chi tiết', todo: 'Mở kênh các KOC điểm cao, xem video gần đây. Không có vấn đề thì bấm "Chọn" (KOC sang bước Hỏi giá); có vấn đề thì bấm "Loại" và nhập lý do.' },
   { n: 4, title: 'Hỏi giá KOC', hint: 'Liên hệ, ghi giá và cam kết của KOC', todo: 'Liên hệ từng KOC đã chọn, bấm "Nhập giá" để ghi giá và cam kết. Có giá và cam kết thì KOC chuyển "Đã báo giá".' },
-  { n: 5, title: 'Chấm điểm', hint: 'Hệ thống tự tính; KOC thiếu số liệu thì B2C điền bổ sung', todo: 'KOC đủ dữ liệu: hệ thống tự tính điểm, B2C chỉ chấm "Tone khớp brand". KOC chưa đủ dữ liệu: bấm "Điền bổ sung" và chấm các ô màu đỏ theo cảm nhận; ô bỏ trống tính 3 điểm, riêng Tone khớp brand bắt buộc.' },
+  { n: 5, title: 'Chấm điểm', hint: 'Bổ sung số liệu còn thiếu và chấm các mục bằng mắt', todo: 'Bấm "Chấm điểm" ở từng KOC: nhập số liệu còn thiếu (lưu vào hồ sơ KOC, lần sau tự hiện) và chấm 1–5 các mục xem bằng mắt (Tone khớp brand, độ ổn định view, hook, demo, hình & tiếng). Đủ mục thì có điểm chính thức.' },
   { n: 6, title: 'Lead B2C duyệt', hint: 'Lead duyệt hoặc loại, rồi đẩy list sang Listing', todo: 'Lead bấm "Duyệt" hoặc "Loại" ở từng KOC, hoặc "Duyệt toàn bộ". Duyệt xong bấm "Đẩy sang Listing" ở khung trên cùng (hoặc tải Excel gửi brand).' },
   { n: 7, title: 'Sau khi air', hint: 'Ghi kết quả: book lại, vào KOC core hay dừng', todo: 'Khi video đã air, bấm "Ghi kết quả" ở từng KOC: đạt KPI không, đúng hạn không, và quyết định lần sau.' },
 ] as const;
@@ -176,16 +176,45 @@ export const TIERS = [
   { min: 0, label: 'Không hợp tác', action: 'Không book lần này', recommend: null, tone: 'bg-critical-soft text-critical' },
 ] as const;
 /**
- * Ô bỏ trống tính mức giữa để mọi KOC so được với nhau: tiêu chí công thức (auto) thiếu số liệu, tiêu chí cảm nhận B2C chưa chấm.
- * Trừ REQUIRED_MANUAL: chưa chấm thì không tính và KOC chưa duyệt được.
+ * Không tạm tính (quyết định 30/11/2026): tiêu chí chưa có số liệu hoặc Booker chưa chấm thì "còn thiếu", không cộng điểm mặc định.
+ * Điểm chỉ chính thức khi đủ mọi mục (ScoreResult.complete); Lead chỉ duyệt KOC đủ điểm.
  */
-export const ASSUMED_SCORE = 3;
-/** Mục B2C bắt buộc tự chấm (không lấy mặc định, điểm AI chỉ là gợi ý): Tone khớp brand. */
+export const INCOMPLETE = { label: 'Chưa đủ điểm', action: 'Bổ sung số liệu và chấm các mục còn thiếu ở bước 5', recommend: null, tone: 'bg-sunken text-ink-2' } as const;
+/** Mục Booker bắt buộc tự chấm, điểm AI chỉ là gợi ý: Tone khớp brand. */
 export const REQUIRED_MANUAL = ['A3'];
-/** KOC đã được B2C chấm đủ mục bắt buộc chưa (điểm AI không tính). */
-export const hasRequired = (manual: unknown) => REQUIRED_MANUAL.every((id) => { const m = (manual as Record<string, { by?: string }> | null)?.[id]; return !!m && m.by !== 'AI'; });
-/** Dưới mức này (phần trọng số có số liệu thật) thì điểm hiện mờ, kèm ghi chú "nhiều mục tạm tính". */
-export const MIN_COVERAGE = 0.5;
+
+// ---------------------------------------------------------------- Số liệu bổ sung của KOC (Lark Base, Booker nhập)
+/**
+ * Số liệu KOC ngoài kho: đồng bộ từ Lark (3.4 KOCs tổng hợp) hoặc Booker tự tìm và nhập khi kho thiếu. Lưu ở Koc.metrics,
+ * dùng lại cho mọi đợt. Thứ tự lấy: kho (DWH) → Lark → Booker. Tỷ lệ lưu dạng 0..1, tiền VND.
+ */
+export type MetricKey = 'followers' | 'medianViews' | 'er' | 'gmv' | 'ecVideos' | 'unitsSold' | 'aov' | 'female' | 'age18_24' | 'age25_34' | 'age35plus' | 'regionName' | 'regionShare';
+export type MetricEntry = { v: number | string; at: string; by?: string };
+export type KocMetrics = { lark?: Partial<Record<MetricKey, MetricEntry>>; booker?: Partial<Record<MetricKey, MetricEntry>> };
+export const METRIC_INPUTS: { key: MetricKey; label: string; unit: '%' | '₫' | 'số' | 'chữ'; hint: string }[] = [
+  { key: 'medianViews', label: 'View trung bình / video', unit: 'số', hint: 'Trung bình view 10 video gần nhất trên kênh' },
+  { key: 'er', label: 'Tỉ lệ tương tác', unit: '%', hint: '(like + comment + share) ÷ view, trên TikTok Shop Affiliate' },
+  { key: 'gmv', label: 'GMV 30 ngày', unit: '₫', hint: 'TikTok Shop Affiliate → trang creator' },
+  { key: 'ecVideos', label: 'Số video gắn giỏ 30 ngày', unit: 'số', hint: 'TikTok Shop Affiliate → trang creator' },
+  { key: 'unitsSold', label: 'Lượt bán 30 ngày', unit: 'số', hint: 'TikTok Shop Affiliate → trang creator' },
+  { key: 'aov', label: 'Giá trị 1 đơn (AOV)', unit: '₫', hint: 'TikTok Shop Affiliate → trang creator' },
+  { key: 'female', label: '% follower nữ', unit: '%', hint: 'Affiliate hoặc xin KOC ảnh chụp phân tích follower' },
+  { key: 'age18_24', label: '% follower 18–24 tuổi', unit: '%', hint: 'Affiliate hoặc ảnh chụp của KOC' },
+  { key: 'age25_34', label: '% follower 25–34 tuổi', unit: '%', hint: 'Affiliate hoặc ảnh chụp của KOC' },
+  { key: 'age35plus', label: '% follower từ 35 tuổi', unit: '%', hint: 'Affiliate hoặc ảnh chụp của KOC' },
+  { key: 'regionName', label: 'Tỉnh / thành nhiều follower nhất', unit: 'chữ', hint: 'Ghi đủ tên tỉnh, VD Hồ Chí Minh' },
+  { key: 'regionShare', label: '% follower ở tỉnh đó', unit: '%', hint: 'Affiliate hoặc ảnh chụp của KOC' },
+];
+/** Ô số liệu Booker bổ sung cho từng tiêu chí máy tính khi kho thiếu số. */
+export const CRIT_INPUTS: Record<string, MetricKey[]> = {
+  A1: ['female', 'age18_24', 'age25_34', 'age35plus', 'regionName', 'regionShare'],
+  B1: ['medianViews'], B2: ['er'], C1: ['gmv', 'ecVideos'], E1: ['medianViews'], TE1: ['medianViews'],
+  G0_REGION: ['regionName', 'regionShare'], G0_AFFORD: ['aov'],
+};
+/** Thiếu do đợt / brand chưa khai (TA, ngành, giá, mức chuẩn): nhập số liệu KOC không giúp được, Booker chấm cảm nhận. */
+export const CONFIG_GAP = /^(Đợt chưa|Brand chưa|SKU chưa)|benchmark|Chưa có giá/;
+/** Số Booker nhập quá số ngày này thì nhắc cập nhật. */
+export const STALE_DAYS = 30;
 export const tierOf = (total: number) => TIERS.find((t) => total >= t.min)!;
 
 /** Từ điển cấm chung (K4), cộng thêm claim cấm của brand (I-07) và từ cấm của SKU (I-16). */

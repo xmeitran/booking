@@ -25,7 +25,7 @@ function snapshot(s: Subject, e: Evaluation) {
 
 /** Mã loại tự động (bước 3) + nhóm 0 Bắt buộc không đạt. */
 const autoKo = (e: Evaluation): Finding[] => [...e.ko, ...(e.score.mustFail.length ? [{ code: 'G0', detail: e.score.mustFail.join('; ') }] : [])];
-/** Cột total dùng để xếp hạng: null khi trượt tiêu chí bắt buộc (xếp cuối). Mục thiếu số liệu đã tạm tính 3. */
+/** Cột total dùng để xếp hạng: null khi trượt tiêu chí bắt buộc (xếp cuối). Chưa đủ mục thì là điểm tạm trên phần đã có (không tạm tính mục thiếu). */
 const rankTotal = (e: Evaluation) => (e.score.mustFail.length ? null : e.score.total);
 
 export async function runMatching(briefId: string): Promise<string> {

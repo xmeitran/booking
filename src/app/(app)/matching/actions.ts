@@ -12,10 +12,11 @@ import { airDateOf, loadBrief } from '@/lib/matching/data';
 import { contentChecksFor, matchRuns, rescore, rescoreMany, runMatching, stageAfterRun } from '@/lib/matching/run';
 import { aiOn, BRIEF_FILE_TYPES, rankFit, readBrief, type FitInput } from '@/lib/matching/ai';
 import {
-  ALL_CRITERIA, CHANNELS, CONTENT_CHECKS, CONTENT_ERRORS, DECISIONS, hasRequired, KL_LEVELS, KO, OBJECTIVES, parseNeeds, parseRules,
-  type Check, type Needs, type Declare, type Manual, type Outcome, type Slot,
+  ALL_CRITERIA, CHANNELS, CONTENT_CHECKS, CONTENT_ERRORS, CRIT_INPUTS, DECISIONS, KL_LEVELS, KO, METRIC_INPUTS, OBJECTIVES, parseNeeds, parseRules,
+  type Check, type KocMetrics, type Needs, type Declare, type Manual, type Outcome, type Slot,
 } from '@/lib/matching/spec';
 import { RATING_TAGS } from '@/lib/koc/kocDirectory';
+import type { ScoreResult } from '@/lib/matching/engine';
 import { can, requireUser, type Me } from '@/lib/auth/session';
 
 const back = (briefId: string, step: number | string, extra = '') => `/matching/${briefId}?step=${step}${extra}`;
@@ -313,27 +314,66 @@ export async function saveDeclare(fd: FormData) {
   redirect(done(msg));
 }
 
-/** Bước 5: B2C chấm các ô màu đỏ (mục cảm nhận, mục công thức thiếu số liệu, Tone khớp brand). Ô bỏ trống tính 3, trừ Tone. */
+/**
+ * Bước 5: Booker nhập số liệu còn thiếu (lưu vào hồ sơ KOC ở Danh bạ, dùng lại cho mọi đợt) và chấm 1–5 các mục xem bằng mắt.
+ * Không tạm tính: mục bỏ trống vẫn là "còn thiếu". KOC có ở đợt khác thì chấm lại luôn ở đó (chạy sau khi trả trang).
+ */
 export async function saveManual(fd: FormData) {
-  const { me, c, done } = await candidate(fd);
+  const { me, c, done, fail } = await candidate(fd);
+  const at = new Date().toISOString(), by = me.name ?? me.id;
+  const booker: NonNullable<KocMetrics['booker']> = {};
+  for (const x of METRIC_INPUTS) {
+    const raw = str(fd, `metric|${x.key}`).trim();
+    if (!raw) continue;
+    if (x.unit === 'chữ') { booker[x.key] = { v: raw.slice(0, 80), at, by }; continue; }
+    // % cho phép số thập phân ("5,4"); tiền / số đếm bỏ dấu chấm, phẩy ngăn cách hàng nghìn ("120.000").
+    const n = x.unit === '%' ? Number(raw.replace(',', '.').replace('%', '')) : Number(raw.replace(/[.,\s₫đ]/g, ''));
+    if (!Number.isFinite(n) || n <= 0 || (x.unit === '%' && n > 100)) redirect(fail(`${x.label}: nhập số hợp lệ${x.unit === '%' ? ' từ 0 đến 100' : ''}.`));
+    booker[x.key] = { v: x.unit === '%' ? Math.round(n * 10) / 1000 : Math.round(n), at, by };
+  }
+  const kl = str(fd, 'koc|kl'), niche = str(fd, 'koc|niche').trim().slice(0, 80);
+  const kocChanged = Object.keys(booker).length > 0 || (KL_LEVELS as readonly string[]).includes(kl) || !!niche;
+  if (kocChanged) {
+    const kocId = await ensureKoc(c);
+    const k = await db.koc.findUniqueOrThrow({ where: { id: kocId }, select: { metrics: true } });
+    const km = (k.metrics ?? {}) as KocMetrics;
+    await db.koc.update({
+      where: { id: kocId },
+      data: {
+        ...(Object.keys(booker).length ? { metrics: { ...km, booker: { ...km.booker, ...booker } } as Prisma.InputJsonObject } : {}),
+        ...((KL_LEVELS as readonly string[]).includes(kl) ? { kl } : {}), ...(niche ? { niche } : {}),
+      },
+    });
+  }
+
   const old = (c.manual ?? {}) as Manual;
   const manual: Manual = { ...old };
   for (const cr of ALL_CRITERIA) {
     if (!fd.has(`score|${cr.id}`)) continue;
     const v = Number(str(fd, `score|${cr.id}`));
     const note = str(fd, `snote|${cr.id}`).slice(0, 300) || undefined;
-    // Để trống: bỏ điểm B2C (gợi ý của AI giữ lại). Điểm giống lần trước của B2C thì giữ nguyên người chấm.
+    // "Chưa chấm": bỏ điểm Booker (gợi ý của AI giữ lại). Điểm giống lần trước thì giữ nguyên người chấm.
     if (!(Number.isInteger(v) && v >= 1 && v <= 5)) { if (old[cr.id]?.by !== 'AI') delete manual[cr.id]; continue; }
     const prev = old[cr.id];
-    manual[cr.id] = prev && prev.by !== 'AI' && prev.score === v && (prev.note ?? undefined) === note ? prev : { score: v, note, by: me.name ?? me.id };
+    manual[cr.id] = prev && prev.by !== 'AI' && prev.score === v && (prev.note ?? undefined) === note ? prev : { score: v, note, by };
   }
+  // Booker nhập số cho tiêu chí nào thì máy chấm theo số: bỏ điểm cảm nhận của tiêu chí đó.
+  for (const [id, keys] of Object.entries(CRIT_INPUTS)) if (keys.some((k) => booker[k]) && manual[id]?.by !== 'AI') delete manual[id];
   const { e } = await rescore(c.id, { manual });
-  let msg = `Đã lưu điểm @${c.handle}${e?.score.total != null ? `: ${Math.round(e.score.total)}/100` : ''}.${e?.score.missingRequired.length ? ` Còn thiếu ${e.score.missingRequired.join(', ')} (bắt buộc) nên chưa duyệt được.` : ''}`;
-  if (e?.score.mustFail.length && ['POOL', 'SHORTLIST', 'CONFIRMED'].includes(c.stage)) {
-    await reject(c.id, me, 'G0', e.score.mustFail.join('; '));
-    msg = `@${c.handle} bị loại: trượt yêu cầu bắt buộc của brand (${e.score.mustFail.join('; ')}).`;
+  const sc = e?.score;
+  let msg = !sc ? `Đã lưu @${c.handle}.`
+    : sc.complete ? `Đã đủ điểm @${c.handle}: ${Math.round(sc.total!)}/100 (${sc.tier}).`
+    : `Đã lưu @${c.handle}. Còn thiếu ${sc.missing.length} mục: ${sc.missing.map((x) => x.label).join(', ')}.`;
+  if (sc?.mustFail.length && ['POOL', 'SHORTLIST', 'CONFIRMED'].includes(c.stage)) {
+    await reject(c.id, me, 'G0', sc.mustFail.join('; '));
+    msg = `@${c.handle} bị loại: trượt yêu cầu bắt buộc của brand (${sc.mustFail.join('; ')}).`;
   }
   await db.matchCandidate.update({ where: { id: c.id }, data: { updatedById: me.id } });
+  if (kocChanged) {
+    // Số liệu mới của KOC: chấm lại KOC này ở các đợt khác đang mở.
+    const others = await db.matchCandidate.findMany({ where: { platform: c.platform, handle: c.handle, id: { not: c.id }, stage: { in: ['POOL', 'SHORTLIST', 'CONFIRMED', 'APPROVED'] } }, select: { id: true } });
+    if (others.length) after(async () => { for (const o of others) await rescore(o.id).catch(() => null); });
+  }
   revalidatePath(`/matching/${c.briefId}`);
   redirect(done(msg));
 }
@@ -395,8 +435,9 @@ export async function approve(fd: FormData) {
   let n = 0;
   let skipped = 0;
   if (action === 'approve' || action === 'all') {
-    const cands = await db.matchCandidate.findMany({ where: { briefId, id: { in: ids }, stage: 'CONFIRMED' }, select: { id: true, manual: true } });
-    const ok = cands.filter((c) => hasRequired(c.manual)).map((c) => c.id);
+    const cands = await db.matchCandidate.findMany({ where: { briefId, id: { in: ids }, stage: 'CONFIRMED' }, select: { id: true, score: true } });
+    // Chỉ duyệt KOC đủ điểm: đủ số liệu và đã chấm hết mục bằng mắt (gồm Tone khớp brand).
+    const ok = cands.filter((c) => (c.score as ScoreResult | null)?.complete).map((c) => c.id);
     skipped = cands.length - ok.length;
     n = (await db.matchCandidate.updateMany({ where: { briefId, id: { in: ok } }, data: { stage: 'APPROVED', approvedById: me.id, approvedAt: new Date(), updatedById: me.id } })).count;
   } else if (action === 'return') {
@@ -404,7 +445,7 @@ export async function approve(fd: FormData) {
   }
   await audit(me.id, 'MatchBrief', briefId, `Duyệt list: ${action}`, { n });
   revalidatePath(`/matching/${briefId}`);
-  const skip = skipped ? ` ${skipped} KOC chưa chấm "Tone khớp brand" nên chưa duyệt (chấm ở bước 5).` : '';
+  const skip = skipped ? ` ${skipped} KOC chưa đủ điểm (còn mục chưa nhập / chưa chấm) nên chưa duyệt: hoàn tất ở bước 5.` : '';
   redirect(to(action === 'return'
     ? `Đã bỏ duyệt ${n} KOC, KOC về "Đang hỏi giá".`
     : `Đã duyệt ${n} KOC.${skip}${n ? ' Bấm "Đẩy sang Listing" ở khung trên cùng.' : ''}`));

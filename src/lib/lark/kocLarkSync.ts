@@ -1,4 +1,5 @@
-// Liên hệ, giá, PIC của KOC từ 2 bảng KOC trên Lark Base B2C_Quản lý Booking (3.4 KOCs tổng hợp, 3.4 List KOCs tổng hợp).
+// Liên hệ, giá, PIC của KOC từ 2 bảng KOC trên Lark Base B2C_Quản lý Booking (3.4 KOCs tổng hợp, 3.4 List KOCs tổng hợp),
+// và số liệu kênh của 3.4 KOCs tổng hợp (follower, view, chân dung follower...) vào Koc.metrics.lark: Creator matching dùng khi kho thiếu.
 // Chỉ điền ô đang trống ở Danh bạ (sửa tay không bị ghi đè), như CCCD / số TK lấy từ booking (bookingSync.fillBankInfo).
 // Chạy trong lượt đồng bộ booking mỗi giờ. Lark không có địa chỉ nhận mẫu (cột trống), phần đó nhập trong app.
 import { db } from '../db';
@@ -6,11 +7,24 @@ import { toText, searchPages } from './bookingSync';
 import { parseHandle } from '../booking/listing';
 import { matchUser, people } from './masterSync';
 import { phoneVN } from '../validate';
+import type { KocMetrics, MetricKey } from '../matching/spec';
 
 const KOCS = 'tblTzGxo27dWxfjT'; // 3.4 KOCs tổng hợp
 const KOCS_LIST = 'tblY8408KFBMJVFw'; // 3.4 List KOCs tổng hợp
 const F1 = { channel: 'ID kênh', link: 'Link kênh', zalo: 'Zalo', email: 'Email', pic: 'PIC', price: 'Giá booking gần nhất' } as const;
 const F2 = { link: '🎃Link kênh', price: 'Giá net video' } as const;
+/** Cột số liệu của 3.4 KOCs tổng hợp → khoá số liệu (tỷ lệ trên Lark đã là 0..1). */
+const F_METRICS: [string, MetricKey][] = [
+  ['Follower', 'followers'], ['View trung bình', 'medianViews'], ['Số món bán ra', 'unitsSold'], ['GMV TB trên mỗi KH', 'aov'],
+  ['Số lượng video gắn giỏ', 'ecVideos'], ['GMV thực', 'gmv'], ['Tỉ lệ follower nữ', 'female'],
+  ['Tỉ lệ follower 18 - 24 tuổi', 'age18_24'], ['Tỉ lệ follower 25 - 34 tuổi', 'age25_34'], ['Tỉ lệ follower > 35 tuổi', 'age35plus'],
+];
+const F_UPDATED = 'Last update';
+/** Ô số của Lark: số, công thức ({ value: [x] }) hoặc chữ. */
+const numOf = (v: unknown): number | null => {
+  const x = typeof v === 'number' ? v : Array.isArray((v as { value?: unknown[] })?.value) ? Number((v as { value: unknown[] }).value[0]) : typeof v === 'string' ? Number(v.replace(/[^\d.-]/g, '')) : NaN;
+  return Number.isFinite(x) && x > 0 ? x : null;
+};
 
 const EMAIL = /^[^\s@,;]+@[^\s@,;]+\.[a-z]{2,}$/i;
 /** Handle từ link kênh TikTok, không có thì từ cột ID kênh (bỏ @, khoảng trắng như booking). */
@@ -38,11 +52,15 @@ export async function syncKocContacts(token: string) {
   const rows = new Map<string, Row>();
   const row = (h: string) => rows.get(h) ?? (rows.set(h, { phone: null, email: null, picId: null, rate: null }), rows.get(h)!);
 
-  for await (const page of searchPages(KOCS, Object.values(F1), token)) {
+  const lark = new Map<string, NonNullable<KocMetrics['lark']>>();
+  for await (const page of searchPages(KOCS, [...Object.values(F1), ...F_METRICS.map(([f]) => f), F_UPDATED], token)) {
     for (const r of page) {
       const f = r.fields;
       const h = canon(handleOf(toText(f[F1.link], opts), toText(f[F1.channel], opts)));
       if (!h) continue;
+      const at = new Date(numOf(f[F_UPDATED]) ?? Date.now()).toISOString();
+      const m = Object.fromEntries(F_METRICS.flatMap(([col, key]) => { const v = numOf(f[col]); return v == null ? [] : [[key, { v, at }]]; }));
+      if (Object.keys(m).length) lark.set(h, m);
       const x = row(h);
       x.phone ??= phoneOf(toText(f[F1.zalo], opts));
       x.email ??= emailOf(toText(f[F1.email], opts));
@@ -59,7 +77,18 @@ export async function syncKocContacts(token: string) {
     }
   }
 
+  await saveLarkMetrics(lark);
   return fillKocContacts(rows);
+}
+
+/** Ghi số liệu Lark vào Koc.metrics.lark (thay cả khối lark, giữ phần Booker nhập). */
+async function saveLarkMetrics(lark: Map<string, NonNullable<KocMetrics['lark']>>) {
+  if (!lark.size) return;
+  const hs = [...lark.keys()];
+  await db.$executeRaw`
+    update "Koc" k set metrics = jsonb_set(coalesce(k.metrics, '{}'::jsonb), '{lark}', v.m::jsonb)
+    from unnest(${hs}::text[], ${hs.map((h) => JSON.stringify(lark.get(h)))}::text[]) as v(h, m)
+    where k.handle = v.h and k.platform = 'TikTok' and k.metrics->'lark' is distinct from v.m::jsonb`;
 }
 
 export type ContactFill = { phone?: string | null; email?: string | null; picId?: string | null; rate?: number | null; address?: string | null };
