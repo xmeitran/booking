@@ -110,8 +110,8 @@ function Detail({ c, d, s, brief, me, go, sub, hidden }: P & { d: CandData; s: S
                 ['Giá trị 1 đơn', fmtVnd(m.aov), 'aov'], ['Follower nữ', fmtPct(m.female), 'female'], ['18–24 · 25–34 tuổi', m.ages ? `${fmtPct(m.ages['18-24'])} · ${fmtPct(m.ages['25-34'])}` : '—', 'ages'],
                 ['Giá tham khảo', d.price ? `${fmtVnd(d.price)} (${d.priceSource})` : '—', null], ['Đã book với UpBase', `${d.bookings ?? 0} lần`, null], ['Tỉnh nhiều follower', m.locations?.[0] ? `${m.locations[0].name} ${fmtPct(m.locations[0].share, 0)}` : '—', 'locations'],
                 ['View TB video gắn giỏ', fmtNum(m.ecViews), null],
-                ['CTR sản phẩm', m.ctr != null ? fmtPct(m.ctr) : m.clicks ? 'Chưa đủ mẫu' : '—', null],
-                ['CR (đơn ÷ click)', m.cr != null ? fmtPct(m.cr) : m.clicks ? 'Chưa đủ mẫu' : '—', null],
+                ['CTR sản phẩm', vsTarget(m.ctr, brief.ctrTarget, m.clicks), null],
+                ['CR (đơn ÷ click)', vsTarget(m.cr, brief.crTarget, m.clicks), null],
               ] as const).map(([k, v, f]) => <div key={k}><dt className="text-xs text-ink-3">{k}</dt><dd className="tabular-nums">{v}{f && <SrcTag m={m} f={f} />}</dd></div>)}
             </dl>
             {m.clicks ? <p className="mt-1.5 text-2xs text-ink-3">CTR, CR đo trên video KOC gắn sản phẩm shop UpBase ({fmtNum(m.clicks)} click), cần từ {fmtNum(SELL_MIN.impressions)} lượt hiển thị và {SELL_MIN.clicks} click. Chỉ để tham khảo, chưa tính vào điểm.</p> : null}
@@ -283,6 +283,10 @@ function Price({ c, d, brief, hidden }: P & { d: CandData; brief: BriefRef }) {
     </form>
   );
 }
+
+/** CTR / CR của KOC, so với mục tiêu của đợt nếu có. */
+const vsTarget = (v: number | null | undefined, target: number | null, clicks: number | null | undefined) =>
+  v == null ? (clicks ? 'Chưa đủ mẫu' : '—') : `${fmtPct(v)}${target == null ? '' : v >= target ? ' · đạt mục tiêu' : ` · mục tiêu ${fmtPct(target)}`}`;
 
 // ---------------------------------------------------------------- Chấm điểm: 1) số liệu còn thiếu 2) Booker chấm bằng mắt 3) hệ thống tự tính
 /** Nguồn + ngày của một con số (kho, Danh bạ, Lark, Booker nhập). */

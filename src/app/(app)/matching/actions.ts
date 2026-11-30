@@ -31,7 +31,7 @@ function needsOf(fd: FormData): Needs {
   const int = (k: string) => { const v = optInt(fd, k); return v && !Number.isNaN(v) ? v : undefined; };
   return parseNeeds({
     summary: str(fd, 'needs_summary'), targetGender: str(fd, 'needs_targetGender'), ageMin: int('needs_ageMin'), ageMax: int('needs_ageMax'),
-    regions: list(str(fd, 'needs_regions')), tone: str(fd, 'needs_tone'), usp: str(fd, 'needs_usp'), competitors: list(str(fd, 'needs_competitors')),
+    regions: [...new Set([...fd.getAll('needs_regions').map(String), ...list(str(fd, 'needs_regions_more'))])], tone: str(fd, 'needs_tone'), usp: str(fd, 'needs_usp'), competitors: list(str(fd, 'needs_competitors')),
     bannedWords: list(str(fd, 'needs_bannedWords')), exclusions: list(str(fd, 'needs_exclusions')), keywords: list(str(fd, 'needs_keywords')),
   });
 }
@@ -56,10 +56,11 @@ export async function saveBrief(_: string | null, fd: FormData): Promise<string 
   const brandRef = str(fd, 'brandId') ? await db.brand.findUnique({ where: { id: str(fd, 'brandId') } }) : null;
   const product = str(fd, 'productId') ? await db.product.findUnique({ where: { id: str(fd, 'productId') } }) : null;
   if (product && brandRef && product.brandId !== brandRef.id) return `SKU "${product.name}" không thuộc brand ${brandRef.name}.`;
+  const category = str(fd, 'category') || brandRef?.category || null;
   const airMonth = str(fd, 'airMonth');
   if (airMonth && !/^\d{4}-\d{2}$/.test(airMonth)) return 'Chọn tháng air.';
-  const ints = { dealPrice: optInt(fd, 'dealPrice'), aov: optInt(fd, 'aov'), budget: optInt(fd, 'budget'), feeCap: optInt(fd, 'feeCap'), gmvTarget: optInt(fd, 'gmvTarget'), airWeek: optInt(fd, 'airWeek') };
-  if (Object.values(ints).some(Number.isNaN)) return 'Giá, AOV, ngân sách, trần fee, mục tiêu GMV là số nguyên ≥ 0.';
+  const ints = { dealPrice: optInt(fd, 'dealPrice'), budget: optInt(fd, 'budget'), feeCap: optInt(fd, 'feeCap'), gmvTarget: optInt(fd, 'gmvTarget'), airWeek: optInt(fd, 'airWeek') };
+  if (Object.values(ints).some(Number.isNaN)) return 'Giá, ngân sách, phí tối đa, mục tiêu GMV là số nguyên ≥ 0.';
   if (ints.airWeek != null && (ints.airWeek < 1 || ints.airWeek > 5)) return 'Tuần air từ 1 tới 5.';
   const crTarget = pctIn(fd, 'crTarget'), ctrTarget = pctIn(fd, 'ctrTarget');
   if (Number.isNaN(crTarget) || Number.isNaN(ctrTarget)) return 'CR, CTR mục tiêu là % từ 0 tới 100.';
@@ -72,7 +73,7 @@ export async function saveBrief(_: string | null, fd: FormData): Promise<string 
   const channel = (CHANNELS as readonly string[]).includes(str(fd, 'channel')) ? str(fd, 'channel') : 'TikTok';
   const objective = (OBJECTIVES as readonly string[]).includes(str(fd, 'objective')) ? str(fd, 'objective') : 'Convert';
   const data = {
-    name, brandId: brandRef?.id ?? null, brand: brandRef?.name ?? null, category: brandRef?.category ?? null, productId: product?.id ?? null,
+    name, brandId: brandRef?.id ?? null, brand: brandRef?.name ?? null, category, productId: product?.id ?? null,
     ...ints, objective, gmvMax: str(fd, 'gmvMax') === '1', channel, slots: slots as unknown as Prisma.InputJsonArray,
     airMonth: airMonth || null, format: str(fd, 'format') || null, includeHandles: handles(str(fd, 'includeHandles')), excludeHandles: handles(str(fd, 'excludeHandles')),
     crTarget, ctrTarget, expertClaim: str(fd, 'expertClaim') === '1', note: str(fd, 'note') || null,
@@ -80,6 +81,11 @@ export async function saveBrief(_: string | null, fd: FormData): Promise<string 
   };
   const b = id ? await db.matchBrief.update({ where: { id }, data }) : await db.matchBrief.create({ data: { ...data, createdById: me.id } });
   await audit(me.id, 'MatchBrief', b.id, id ? 'Sửa đầu vào' : 'Tạo đợt matching');
+  // Brand chưa khai ngành ở Danh mục: lưu luôn ngành vừa chọn để đợt sau điền sẵn.
+  if (brandRef && !brandRef.category && category) {
+    await db.brand.update({ where: { id: brandRef.id }, data: { category } });
+    await audit(me.id, 'Brand', brandRef.id, 'Khai ngành hàng từ form đợt', { category });
+  }
   revalidatePath('/matching');
   redirect(back(b.id, 1));
 }

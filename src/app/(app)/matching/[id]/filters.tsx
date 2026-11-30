@@ -123,7 +123,7 @@ export function hrefWith(f: Filters, step: number, patch: Filters) {
 type Opt = { v: string; n: number };
 /** Lựa chọn có trong đợt (ngành bán chính, tỉnh, tệp kênh, cấp KL, lý do loại) kèm số KOC, và độ phủ số liệu. */
 async function poolFacts(briefId: string) {
-  const [opts, cov] = await Promise.all([
+  const [opts, cov, target] = await Promise.all([
     db.$queryRaw<{ k: string; v: string; n: number }[]>`
       select k, v, n from (
         select 'cat' k, data->'metrics'->'categories'->0->>'name' v, count(*)::int n from "MatchCandidate" where "briefId" = ${briefId} group by 2
@@ -141,9 +141,10 @@ async function poolFacts(briefId: string) {
         count(*) filter (where jsonb_typeof(data->'metrics'->'categories') = 'array')::int cat, count(*) filter (where data->>'price' is not null)::int price,
         count(*) filter (where data->'metrics'->>'ctr' is not null)::int ctr
       from "MatchCandidate" where "briefId" = ${briefId}`,
+    db.matchBrief.findUnique({ where: { id: briefId }, select: { ctrTarget: true, crTarget: true } }),
   ]);
   const by = (k: string): Opt[] => opts.filter((o) => o.k === k).slice(0, 40).map(({ v, n }) => ({ v, n }));
-  return { cat: by('cat'), loc: by('loc'), niche: by('niche'), kl: by('kl'), code: by('code'), cov: cov[0] };
+  return { cat: by('cat'), loc: by('loc'), niche: by('niche'), kl: by('kl'), code: by('code'), cov: cov[0], target };
 }
 
 function Chip({ href, on, n, children }: { href: string; on: boolean; n?: number; children: React.ReactNode }) {
@@ -187,6 +188,9 @@ export async function FilterBar({ briefId, f, step, open }: { briefId: string; f
   const active = activeLabels(f);
   const h = (patch: Filters) => hrefWith(f, step, patch);
   const cov = facts.cov;
+  // Mục tiêu CTR / CR của đợt (0..1) → tham số lọc dạng %.
+  const asPct = (x: number | null | undefined) => (x ? String(+(x * 100).toFixed(2)) : null);
+  const ctrT = asPct(facts.target?.ctrTarget), crT = asPct(facts.target?.crTarget);
   return (
     <div className="mb-3 rounded-lg border border-line bg-canvas">
       <div className="flex flex-wrap items-center gap-2 px-3 py-2">
@@ -246,9 +250,11 @@ export async function FilterBar({ briefId, f, step, open }: { briefId: string; f
             </Field>
             <Field label="CTR sản phẩm" hint="Click ÷ lượt hiển thị sản phẩm, trên video KOC gắn sản phẩm shop UpBase">
               {[['', 'Mọi mức'], ['3', 'Từ 3%'], ['4', 'Từ 4%'], ['6', 'Từ 6%']].map(([v, label]) => <Chip key={label} href={h({ ctrmin: v })} on={(f.ctrmin ?? '') === v}>{label}</Chip>)}
+              {ctrT && <Chip href={h({ ctrmin: ctrT })} on={f.ctrmin === ctrT}>Đạt mục tiêu {ctrT}%</Chip>}
             </Field>
             <Field label="CR (đơn ÷ click)" hint="Đơn đặt ngay từ video ÷ click sản phẩm, trên video KOC gắn sản phẩm shop UpBase">
               {[['', 'Mọi mức'], ['1', 'Từ 1%'], ['2', 'Từ 2%'], ['3', 'Từ 3%']].map(([v, label]) => <Chip key={label} href={h({ crmin: v })} on={(f.crmin ?? '') === v}>{label}</Chip>)}
+              {crT && <Chip href={h({ crmin: crT })} on={f.crmin === crT}>Đạt mục tiêu {crT}%</Chip>}
             </Field>
             <Field label="Ngành bán chính" hint="Ngành chiếm GMV nhiều nhất của kênh">
               <Pick f={f} step={step} k="cat" opts={facts.cat} all="Mọi ngành" />

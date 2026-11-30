@@ -8,7 +8,7 @@ import { fmtDate, fmtNum, fmtPct, fmtShort, fmtVnd, fmtVndShort } from '@/lib/fo
 import { FEE_DIVISOR } from '@/lib/koc/kocInsights';
 import { aiOn } from '@/lib/matching/ai';
 import type { Finding, ScoreResult } from '@/lib/matching/engine';
-import { topVideosOf } from '@/lib/matching/data';
+import { categoryOptions, topVideosOf } from '@/lib/matching/data';
 import { contentChecksFor, matchRuns } from '@/lib/matching/run';
 import {
   criterion, DECISIONS, KL_LEVELS, KO, koLabel, OBJECTIVE_LABEL, parseNeeds, parseRules, parseSlots, STAGE_ORDER, STAGES, STEP_PICKED, STEP_WORKING, STEPS,
@@ -57,9 +57,10 @@ export default async function BriefPage({ params, searchParams }: { params: Prom
   const base = `/matching/${id}?${new URLSearchParams([['step', String(step)], ...(sp.page ? [['page', sp.page]] : []), ...filters])}`;
   const pop = (cid: string, m: Mode) => `${base}&c=${cid}&m=${m}`;
   const listParams = new URLSearchParams([['step', String(step)], ...filters]);
-  const [brands, products, ai] = await Promise.all([
-    sp.edit ? db.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true } }) : [],
+  const [brands, products, categories, ai] = await Promise.all([
+    sp.edit ? db.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true, category: true } }) : [],
     sp.edit && b.brandId ? productsOf(b.brandId) : [],
+    sp.edit ? categoryOptions() : [],
     aiOn(),
   ]);
   const run = matchRuns.get(id);
@@ -102,7 +103,7 @@ export default async function BriefPage({ params, searchParams }: { params: Prom
       {sp.edit && (
         <Dialog title="Sửa yêu cầu của đợt" closeHref={`/matching/${id}?step=${step}`} wide>
           {ai && <div className="mb-4"><AiBriefBox briefId={b.id} plan={b.plan} /></div>}
-          <BriefForm brief={b} brands={brands} products={products} cancel={`/matching/${id}?step=${step}`} />
+          <BriefForm brief={b} brands={brands} products={products} categories={categories} cancel={`/matching/${id}?step=${step}`} />
           {(can(me, 'brief.deleteAny') || b.createdById === me.id) && (
             <form action={deleteBrief} className="mt-4 border-t border-line pt-4">
               <input type="hidden" name="id" value={b.id} />
@@ -156,6 +157,7 @@ async function Inputs({ b, ai, running }: Ctx) {
   const brandLink = brand ? `/catalog/${brand.id}` : '/catalog';
   const gender = nd.targetGender || p?.targetGender;
   const ageMin = nd.ageMin ?? p?.ageMin, ageMax = nd.ageMax ?? p?.ageMax;
+  const regions = p?.regions.length ? p.regions : nd.regions ?? [];
   const competitors = [...new Set([...(brand?.competitors ?? []), ...(nd.competitors ?? [])])];
   const banned = [...new Set([...(brand?.bannedClaims ?? []), ...(p?.bannedWords ?? []), ...(nd.bannedWords ?? [])])];
   const kls = KL_LEVELS.filter((lv) => rules.kl[lv]?.followersMin != null);
@@ -170,16 +172,18 @@ async function Inputs({ b, ai, running }: Ctx) {
           <dl>
             <Row k="Brand" v={brand?.name} miss="không lọc được theo ngành, không kiểm được trùng booking" />
             <Row k="Sản phẩm" v={p ? `${p.name}${p.price ? ` · ${fmtVnd(p.price)}` : ''}` : null} />
+            <Row k="Ngành hàng" v={b.category ?? brand?.category} miss='không chấm được "Niche & ngành", không lọc KOC theo ngành' />
             <Row k="Kênh · mục tiêu" v={`${b.channel} · ${OBJECTIVE_LABEL[b.objective] ?? b.objective}${b.gmvMax ? ' · chạy GMV Max' : ''}`} />
             <Row k="Air" v={air(b.airMonth, b.airWeek)} miss="không kiểm được KOC vừa book gần ngày air" />
             <Row k="Cần bao nhiêu KOC" v={slots.map((s) => `${s.count} KOC ${s.kl}${s.role ? ` (${s.role})` : ''}`).join(', ')} miss="hệ thống tìm mọi cấp KOC" />
-            <Row k="Ngân sách" v={[b.budget && `Tổng ${fmtVndShort(b.budget)}`, b.feeCap && `tối đa ${fmtVndShort(b.feeCap)} / KOC`, b.gmvTarget && `mục tiêu GMV ${fmtVndShort(b.gmvTarget)}`].filter(Boolean).join(' · ')} />
+            <Row k="Ngân sách" v={[b.budget && `Tổng ${fmtVndShort(b.budget)}`, b.feeCap && `tối đa ${fmtVndShort(b.feeCap)} / KOC`].filter(Boolean).join(' · ')} />
+            <Row k="Mục tiêu" v={[b.gmvTarget && `GMV ${fmtVndShort(b.gmvTarget)}`, b.ctrTarget != null && `CTR ${fmtPct(b.ctrTarget)}`, b.crTarget != null && `CR ${fmtPct(b.crTarget)}`].filter(Boolean).join(' · ')} />
           </dl>
         </Panel>
         <Panel title="Yêu cầu nội dung" action={<Link href={`/matching/${b.id}?step=1&edit=1`} className="btn h-8 px-3 text-xs">Sửa</Link>}>
           <dl>
             <Row k="Tóm tắt" v={nd.summary} />
-            <Row k="Khách hàng (TA)" v={[gender, (ageMin || ageMax) && `${ageMin ?? '?'}–${ageMax ?? '?'} tuổi`].filter(Boolean).join(', ')} miss='máy không chấm được "Tệp follower khớp TA", Booker phải chấm tay ở bước 5' />
+            <Row k="Khách hàng (TA)" v={[gender, (ageMin || ageMax) && `${ageMin ?? '?'}–${ageMax ?? '?'} tuổi`, regions.length && regions.join(', ')].filter(Boolean).join(', ')} miss='máy không chấm được "Tệp follower khớp TA", Booker phải chấm tay ở bước 5' />
             <Row k="Tone · thông điệp" v={[nd.tone, nd.usp ?? p?.usp ?? brand?.usp].filter(Boolean).join(' · ')} />
             <Row k="Đối thủ" v={competitors.join(', ')} miss="không cảnh báo được KOC đăng sản phẩm đối thủ" />
             <Row k="Từ bị cấm" v={banned.join(', ')} />
@@ -793,11 +797,33 @@ async function Approve({ b, me, n, page, pop, listParams, sp }: Ctx) {
 }
 
 // ---------------------------------------------------------------- Bước 7. Sau khi air
+/** GMV 30 ngày sau air của cả đợt (mọi KOC đã duyệt) so với mục tiêu GMV, chi phí và ROI cả đợt. */
+function GmvProgress({ bookings, target }: { bookings: { cost: number | null; extra: unknown; dwh: unknown }[]; target: number | null }) {
+  const rs = bookings.map(airResult);
+  const gmv = rs.reduce((s, x) => s + (x.gmv ?? 0), 0);
+  const cost = bookings.reduce((s, x) => s + (x.cost ?? 0), 0);
+  const tk = rs.filter((x) => x.src === 'TikTok').length;
+  const done = target ? gmv / target : null;
+  return (
+    <div className="mb-3 grid gap-x-6 gap-y-2 rounded-md border border-line px-4 py-3 text-[13px] sm:grid-cols-3">
+      <div>
+        <div className="text-xs text-ink-3">GMV 30 ngày sau air{target ? ' / mục tiêu' : ''}</div>
+        <div className="font-semibold tabular-nums">{fmtVndShort(gmv)}{target ? <span className="font-normal text-ink-3"> / {fmtVndShort(target)} ({fmtPct(done, 0)})</span> : null}</div>
+        {done != null && <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-sunken"><div className={`h-full ${done >= 1 ? 'bg-positive' : 'bg-accent'}`} style={{ width: `${Math.min(100, done * 100)}%` }} /></div>}
+        {!target && <div className="text-2xs text-ink-3">Chưa đặt mục tiêu GMV (Sửa yêu cầu → phần 3)</div>}
+      </div>
+      <div><div className="text-xs text-ink-3">Chi phí booking</div><div className="font-semibold tabular-nums">{fmtVndShort(cost)}</div><div className="text-2xs text-ink-3">{bookings.length} booking · {tk} có số TikTok</div></div>
+      <div><div className="text-xs text-ink-3">ROI cả đợt (GMV ÷ chi phí)</div><div className="font-semibold tabular-nums">{cost ? `${(gmv / cost).toFixed(2).replace('.', ',')} lần` : '—'}</div></div>
+    </div>
+  );
+}
+
 async function AfterAir({ b, n, page, pop, listParams, sp }: Ctx) {
   const { rows, total } = await listPage(b, sp, page);
   const live = rows.filter((c) => c.stage === 'APPROVED');
   const kocIds = live.map((c) => c.kocId).filter((x): x is string => !!x);
-  const handles = live.map((c) => c.handle);
+  // Booking của mọi KOC đã duyệt (không chỉ trang đang xem) để cộng GMV cả đợt so với mục tiêu.
+  const handles = (await db.matchCandidate.findMany({ where: { briefId: b.id, stage: 'APPROVED' }, select: { handle: true } })).map((c) => c.handle);
   const since = b.airMonth ? `${b.airMonth.slice(0, 4)}/${b.airMonth.slice(5)}` : null;
   const [jobs, bookings] = await Promise.all([
     kocIds.length ? db.job.findMany({ where: { kocId: { in: kocIds }, listingItem: { batch: { briefId: b.id } } }, select: { kocId: true, number: true, stage: true, reviewResult: true } }) : [],
@@ -812,6 +838,7 @@ async function AfterAir({ b, n, page, pop, listParams, sp }: Ctx) {
       <Panel title="Kết quả sau khi air">
         <FilterBar briefId={b.id} f={sp} step={7} />
         <Summary step={7} n={n} label="KOC đã book" />
+        <GmvProgress bookings={bookings} target={b.gmvTarget} />
         <p className="mb-2 text-xs text-ink-3">View, GMV 30 ngày sau air lấy từ TikTok (DWH) theo đúng video trong link air. Booking chưa có số TikTok thì lấy số team điền trên Lark. ROI = GMV ÷ chi phí. Kết quả ghi lại được dùng cho lần chấm sau.</p>
         <div className="overflow-x-auto">
           <table className="tbl">

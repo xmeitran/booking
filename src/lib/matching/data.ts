@@ -64,7 +64,8 @@ export async function buildContext(b: BriefFull): Promise<Context> {
   const lower = (xs: string[]) => new Set(xs.map((h) => h.trim().replace(/^@/, '').toLowerCase()).filter(Boolean));
   return {
     brandName: brand?.name ?? b.brand, channel, objective: b.objective, gmvMax: b.gmvMax, expertClaim: b.expertClaim,
-    category: brand?.category ?? b.category ?? null, competitors: uniq([...(brand?.competitors ?? []), ...(nd.competitors ?? [])]), bannedClaims: brand?.bannedClaims ?? [],
+    // ngành chọn ở đợt, không có thì ngành của brand
+    category: b.category ?? brand?.category ?? null, competitors: uniq([...(brand?.competitors ?? []), ...(nd.competitors ?? [])]), bannedClaims: brand?.bannedClaims ?? [],
     groupKeys: new Set(peers.map((x) => brandKey(x.name))), rules,
     // Sản phẩm ở Danh mục là chính; yêu cầu của đợt (AI đọc brief hoặc Booker nhập) bổ sung chỗ còn trống.
     product: p || nd.targetGender || nd.ageMin || nd.ageMax || nd.regions?.length || nd.bannedWords?.length || nd.exclusions?.length ? {
@@ -98,6 +99,14 @@ function withSell(m: Metrics | null, v: number[] | undefined): Metrics | null {
   if (!clicks) return m;
   const enough = imp >= SELL_MIN.impressions && clicks >= SELL_MIN.clicks;
   return { ...(m ?? { ...EMPTY, source: 'Kho dữ liệu' }), clicks, ctr: enough ? clicks / imp : null, cr: enough ? orders / clicks : null };
+}
+
+/** Ngành hàng cho ô chọn ở form đợt: tên ngành TikTok trong tỷ trọng GMV của creator (ít nhất 500 creator), nhiều creator trước. */
+export async function categoryOptions() {
+  const rows = await db.$queryRaw<{ name: string }[]>`
+    select e->>'name' as name from "WarehouseCreator" w, jsonb_array_elements(w.categories) e
+    where jsonb_typeof(w.categories) = 'array' group by 1 having count(*) >= 500 order by count(*) desc`;
+  return rows.map((r) => r.name);
 }
 
 /** Video nổi bật lấy thẳng từ kho khi hiện (ứng viên không lưu video). Khoá `platform|handle`. */

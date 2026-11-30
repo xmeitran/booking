@@ -37,6 +37,9 @@ test('tỷ lệ theo tuổi / tỉnh không phân biệt dấu', () => {
   assert.equal(ageShare(metrics().ages, 18, 34), 0.75);
   assert.equal(regionShare(metrics().locations, ['Hồ Chí Minh']), 0.3);
   assert.equal(regionShare(null, ['Hà Nội']), null);
+  // Kho ghi tỉnh không dấu, viết liền: "HANOI", "HO CHI MINH CITY"; "Hà Nam" không được khớp "Hà Nội".
+  const locs = [{ name: 'HANOI', share: 0.3 }, { name: 'HO CHI MINH CITY', share: 0.4 }, { name: 'HA NAM', share: 0.1 }];
+  assert.equal(regionShare(locs, ['Hà Nội', 'Hồ Chí Minh']), 0.7);
 });
 
 test('K6 theo cửa sổ chống trùng, K7 theo nhóm brand trong tháng air', () => {

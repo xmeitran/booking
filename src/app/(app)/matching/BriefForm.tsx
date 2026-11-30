@@ -3,7 +3,10 @@ import type { MatchBrief } from '@prisma/client';
 import { ActionForm } from '@/components/ui';
 import { CHANNELS, KL_LEVELS, OBJECTIVE_LABEL, OBJECTIVES, parseNeeds, parseSlots } from '@/lib/matching/spec';
 import { aiFillBrief, saveBrief } from './actions';
-import { ProductPicker, type ProductOpt } from './ProductPicker';
+import { ProductPicker, type BrandOpt, type ProductOpt } from './ProductPicker';
+
+/** Tỉnh / thành hay chọn làm khu vực mục tiêu; tỉnh khác gõ thêm. */
+const REGIONS = ['Hồ Chí Minh', 'Hà Nội', 'Đà Nẵng', 'Hải Phòng', 'Cần Thơ', 'Đồng Nai', 'Bình Dương'];
 
 /** Ô "AI điền giúp": dán brief của brand, AI điền form (đợt mới thì tạo đợt rồi mở form để xem lại). */
 export function AiBriefBox({ briefId, plan }: { briefId?: string; plan?: string | null }) {
@@ -28,7 +31,7 @@ export function AiBriefBox({ briefId, plan }: { briefId?: string; plan?: string 
 }
 
 /** Form yêu cầu của đợt. Brand, sản phẩm chọn từ Danh mục. */
-export function BriefForm({ brief, brands, products, cancel }: { brief?: Partial<MatchBrief>; brands: { id: string; name: string }[]; products: ProductOpt[]; cancel: string }) {
+export function BriefForm({ brief, brands, products, categories, cancel }: { brief?: Partial<MatchBrief>; brands: BrandOpt[]; products: ProductOpt[]; categories: string[]; cancel: string }) {
   const slots = new Map(parseSlots(brief?.slots).map((s) => [s.kl, s]));
   const nd = parseNeeds(brief?.needs);
   const pct = (x: number | null | undefined) => (x == null ? '' : String(+(x * 100).toFixed(2)));
@@ -39,7 +42,8 @@ export function BriefForm({ brief, brands, products, cancel }: { brief?: Partial
 
       <Part title="1. Thông tin đợt">
         <F label="Tên đợt" wide><input name="name" required defaultValue={brief?.name ?? ''} placeholder="Ziaja – Kem tay – T12/2026" className="input" /></F>
-        <ProductPicker brands={brands} brandId={brief?.brandId ?? ''} productId={brief?.productId ?? ''} initial={products} />
+        <ProductPicker brands={brands} brandId={brief?.brandId ?? ''} productId={brief?.productId ?? ''} initial={products} categories={categories}
+          category={brief?.category ?? brands.find((x) => x.id === brief?.brandId)?.category ?? ''} />
         <F label="Kênh"><select name="channel" defaultValue={brief?.channel ?? 'TikTok'} className="input">{CHANNELS.map((c) => <option key={c}>{c}</option>)}</select></F>
         <F label="Mục tiêu"><select name="objective" defaultValue={brief?.objective ?? 'Convert'} className="input">{OBJECTIVES.map((c) => <option key={c} value={c}>{OBJECTIVE_LABEL[c]}</option>)}</select></F>
         <F label="Tháng air"><input name="airMonth" type="month" defaultValue={brief?.airMonth ?? ''} className="input" /></F>
@@ -60,10 +64,14 @@ export function BriefForm({ brief, brands, products, cancel }: { brief?: Partial
         </div>
       </Part>
 
-      <Part title="3. Ngân sách">
+      <Part title="3. Ngân sách & mục tiêu" note="Mục tiêu GMV so với GMV thực tế ở bước 7. CTR, CR mục tiêu dùng để đánh dấu và lọc nhanh KOC đạt mục tiêu (đo trên video KOC gắn sản phẩm shop UpBase).">
         <F label="Tổng ngân sách (₫)"><input name="budget" inputMode="numeric" defaultValue={brief?.budget ?? ''} className="input" /></F>
         <F label="Phí tối đa mỗi KOC (₫)"><input name="feeCap" inputMode="numeric" defaultValue={brief?.feeCap ?? ''} className="input" /></F>
         <F label="Mục tiêu GMV (₫)"><input name="gmvTarget" inputMode="numeric" defaultValue={brief?.gmvTarget ?? ''} className="input" /></F>
+        <div className="grid grid-cols-2 gap-2">
+          <F label="CTR mục tiêu (%)"><input name="ctrTarget" inputMode="decimal" defaultValue={pct(brief?.ctrTarget)} placeholder="4" className="input" /></F>
+          <F label="CR mục tiêu (%)"><input name="crTarget" inputMode="decimal" defaultValue={pct(brief?.crTarget)} placeholder="1,5" className="input" /></F>
+        </div>
       </Part>
 
       <Part title="4. Yêu cầu nội dung" note="Dùng để tìm thêm KOC theo từ khoá, loại KOC nhắc đối thủ / dùng từ cấm, và để AI gợi ý Tone khớp brand.">
@@ -81,7 +89,16 @@ export function BriefForm({ brief, brands, products, cancel }: { brief?: Partial
         <F label="Đối thủ (mỗi dòng một brand)"><textarea name="needs_competitors" rows={2} defaultValue={lines(nd.competitors)} className="input" /></F>
         <F label="Từ / claim bị cấm (mỗi dòng một từ)"><textarea name="needs_bannedWords" rows={2} defaultValue={lines(nd.bannedWords)} className="input" /></F>
         <F label="Kiểu KOC không muốn (mỗi dòng một ý)" wide><textarea name="needs_exclusions" rows={2} defaultValue={lines(nd.exclusions)} className="input" /></F>
-        <input type="hidden" name="needs_regions" value={(nd.regions ?? []).join(', ')} />
+        <div className="col-span-full">
+          <span className="label">Khu vực mục tiêu</span>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px]">
+            {REGIONS.map((r) => (
+              <label key={r} className="flex items-center gap-1.5"><input type="checkbox" name="needs_regions" value={r} defaultChecked={nd.regions?.includes(r)} />{r}</label>
+            ))}
+            <input name="needs_regions_more" defaultValue={(nd.regions ?? []).filter((r) => !REGIONS.includes(r)).join(', ')} placeholder="Tỉnh khác, cách nhau dấu phẩy" aria-label="Tỉnh khác" className="input h-8 w-64" />
+          </div>
+          <span className="mt-1 block text-xs text-ink-3">Để trống = mọi khu vực. Có chọn thì chấm "Tệp follower khớp TA" theo % follower ở các tỉnh này.</span>
+        </div>
         <F label="Nội dung brief gốc" wide><textarea name="plan" rows={3} defaultValue={brief?.plan ?? ''} className="input" /></F>
       </Part>
 
@@ -89,9 +106,6 @@ export function BriefForm({ brief, brands, products, cancel }: { brief?: Partial
         <summary className="cursor-pointer text-[13px] font-semibold">Nâng cao (không bắt buộc)</summary>
         <div className="mt-3 grid gap-4 sm:grid-cols-2">
           <F label="Giá bán sản phẩm trong đợt (₫)"><input name="dealPrice" inputMode="numeric" defaultValue={brief?.dealPrice ?? ''} className="input" /></F>
-          <F label="Giá trị đơn trung bình của gian hàng (₫)"><input name="aov" inputMode="numeric" defaultValue={brief?.aov ?? ''} className="input" /></F>
-          <F label="Tỷ lệ chuyển đổi mục tiêu (%)"><input name="crTarget" inputMode="decimal" defaultValue={pct(brief?.crTarget)} className="input" /></F>
-          <F label="Tỷ lệ bấm mục tiêu (%)"><input name="ctrTarget" inputMode="decimal" defaultValue={pct(brief?.ctrTarget)} className="input" /></F>
           <F label="Định dạng, thời lượng video" wide><input name="format" defaultValue={brief?.format ?? ''} placeholder="9:16, 45 giây – 2 phút" className="input" /></F>
           <F label="KOC brand chỉ định (mỗi dòng một @ID)"><textarea name="includeHandles" rows={2} defaultValue={brief?.includeHandles?.join('\n') ?? ''} className="input" /></F>
           <F label="KOC brand không muốn (mỗi dòng một @ID)"><textarea name="excludeHandles" rows={2} defaultValue={brief?.excludeHandles?.join('\n') ?? ''} className="input" /></F>

@@ -68,8 +68,8 @@ const money = (n: number) => `${vn.format(Math.round(n))} ₫`;
 const avg = (xs: number[]) => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null);
 const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd').toLowerCase()
   .replace(/\b(thanh pho|tp|tinh|city|province)\b/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
-/** "Hồ Chí Minh" khớp "HO CHI MINH CITY", "TP. HCM" thì không (ghi đủ tên tỉnh). */
-const nameMatch = (a: string, b: string) => { const x = fold(a), y = fold(b); return !!x && !!y && (x.includes(y) || y.includes(x)); };
+/** "Hồ Chí Minh" khớp "HO CHI MINH CITY", "Hà Nội" khớp "HANOI" (so bỏ dấu cách); "TP. HCM" thì không (ghi đủ tên tỉnh). */
+const nameMatch = (a: string, b: string) => { const x = fold(a).replace(/ /g, ''), y = fold(b).replace(/ /g, ''); return !!x && !!y && (x.includes(y) || y.includes(x)); };
 
 export const regionShare = (locs: Share[] | null, regions: string[]) =>
   !locs || !regions.length ? null : locs.filter((l) => regions.some((r) => nameMatch(l.name, r))).reduce((s, l) => s + l.share, 0);
