@@ -9,10 +9,14 @@ import { CHANNELS, KL_LEVELS, OBJECTIVES } from './spec';
 
 export const aiOn = () => configured('ai');
 
-async function askJson<T>(system: string, user: string | BetaContentBlockParam[], schema: Record<string, unknown>, maxTokens = 16000): Promise<T> {
+async function claude() {
   const apiKey = await cfg('ANTHROPIC_API_KEY');
   if (!apiKey) throw new Error('Chưa gắn key Claude: Admin nhập ở Phân quyền → Tích hợp → API AI.');
-  const client = new Anthropic({ apiKey });
+  return new Anthropic({ apiKey });
+}
+
+async function askJson<T>(system: string, user: string | BetaContentBlockParam[], schema: Record<string, unknown>, maxTokens = 16000): Promise<T> {
+  const client = await claude();
   const res = await client.beta.messages.create({
     model: 'claude-opus-5-5',
     max_tokens: maxTokens,
@@ -68,24 +72,24 @@ const BRIEF_SCHEMA = obj({
   keywords: L('6–15 từ khoá ngắn (1–4 chữ, tiếng Việt có dấu) để tìm creator có tiêu đề video hoặc sản phẩm đã bán chứa từ đó: loại sản phẩm, công dụng, vấn đề của khách, tên brand đối thủ. Không dùng từ chung như review, sản phẩm, xu hướng'),
 });
 
-/** File brief tải lên (PDF hoặc ảnh), base64. */
-export type BriefFile = { name: string; mediaType: string; data: string };
 export const BRIEF_FILE_TYPES = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'] as const;
 
 /**
  * Đọc brief / content plan của brand (chữ dán vào, file PDF / ảnh, hoặc cả hai), trả các trường để điền form đợt matching.
  * brands: danh sách brand ở Danh mục (kèm sản phẩm).
  */
-export function readBrief(text: string, brands: { name: string; products: string[] }[], file?: BriefFile) {
+export async function readBrief(text: string, brands: { name: string; products: string[] }[], file?: File) {
   const system = `Bạn là trợ lý booking KOC của agency UpBase. Đọc brief brand gửi (tiếng Việt hoặc Anh; có thể là slide Canva xuất PDF hoặc ảnh chụp) và trích thông tin để điền form tìm KOC.
 Đọc cả chữ trong hình. Chỉ lấy thông tin có trong brief. Không có thì để trống ("", 0 hoặc []). Không bịa số liệu, tên đối thủ hay từ cấm.
 Riêng "keywords" thì tự suy ra từ sản phẩm và brief để tìm creator phù hợp.`;
   const list = brands.map((b) => `- ${b.name}${b.products.length ? `: ${b.products.slice(0, 30).join('; ')}` : ''}`).join('\n');
   const ask = `Danh sách brand (và sản phẩm) trong hệ thống:\n${list || '(trống)'}\n\n${file ? `Brief là file đính kèm "${file.name}".${text ? ` Ghi chú dán thêm:\n"""\n${text}\n"""` : ''}` : `Brief:\n"""\n${text}\n"""`}`;
   if (!file) return askJson<BriefDraft>(system, ask, BRIEF_SCHEMA);
-  const block: BetaContentBlockParam = file.mediaType === 'application/pdf'
-    ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: file.data }, title: file.name }
-    : { type: 'image', source: { type: 'base64', media_type: file.mediaType as 'image/png' | 'image/jpeg' | 'image/webp', data: file.data } };
+  // Gửi qua Files API, không nhúng base64: base64 làm file to thêm 1/3, file 30 MB sẽ vượt trần 32 MB mỗi request của Claude.
+  // File tự hết hạn sau 1 giờ, không cần xoá.
+  const { id } = await (await claude()).files.upload({ file, expires_in_seconds: 3600 });
+  const source = { type: 'file' as const, file_id: id };
+  const block: BetaContentBlockParam = file.type === 'application/pdf' ? { type: 'document', source, title: file.name } : { type: 'image', source };
   return askJson<BriefDraft>(system, [block, { type: 'text', text: ask }], BRIEF_SCHEMA);
 }
 

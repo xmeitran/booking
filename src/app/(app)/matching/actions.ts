@@ -103,7 +103,7 @@ export async function runNow(_: string | null, fd: FormData): Promise<string | n
 }
 
 // ---------------------------------------------------------------- AI
-const MAX_BRIEF_FILE = 18 * 1024 * 1024; // dưới giới hạn 20 MB của server action và nginx
+const MAX_BRIEF_FILE = 30 * 1024 * 1024; // dưới giới hạn 32 MB của server action và nginx
 
 /**
  * Dán brief hoặc tải file brief (PDF / ảnh, vd slide Canva xuất PDF) → AI điền yêu cầu đợt. Đợt mới thì tạo luôn rồi mở form
@@ -116,13 +116,12 @@ export async function aiFillBrief(_: string | null, fd: FormData): Promise<strin
   const f = fd.get('file');
   const up = f instanceof File && f.size > 0 ? f : null;
   if (up && !(BRIEF_FILE_TYPES as readonly string[]).includes(up.type)) return 'Chỉ nhận file PDF hoặc ảnh PNG / JPG / WebP. Từ Canva: Chia sẻ → Tải xuống → PDF.';
-  if (up && up.size > MAX_BRIEF_FILE) return `File ${(up.size / 1048576).toFixed(1).replace('.', ',')} MB, quá giới hạn 18 MB. Xuất PDF chất lượng thấp hơn hoặc bớt trang rồi thử lại.`;
+  if (up && up.size > MAX_BRIEF_FILE) return `File ${(up.size / 1048576).toFixed(1).replace('.', ',')} MB, quá giới hạn 30 MB. Xuất PDF chất lượng thấp hơn hoặc bớt trang rồi thử lại.`;
   if (!up && text.length < 30) return 'Dán nội dung brief (ít nhất vài câu) hoặc tải file PDF / ảnh brief.';
-  const file = up ? { name: up.name, mediaType: up.type, data: Buffer.from(await up.arrayBuffer()).toString('base64') } : undefined;
   const brands = await db.brand.findMany({ select: { id: true, name: true, category: true, products: { select: { id: true, name: true } } }, orderBy: { name: 'asc' } });
   let d;
   try {
-    d = await readBrief(text, brands.map((b) => ({ name: b.name, products: b.products.map((p) => p.name) })), file);
+    d = await readBrief(text, brands.map((b) => ({ name: b.name, products: b.products.map((p) => p.name) })), up ?? undefined);
   } catch (e) {
     return `AI chưa đọc được brief: ${e instanceof Error ? e.message : String(e)}`;
   }

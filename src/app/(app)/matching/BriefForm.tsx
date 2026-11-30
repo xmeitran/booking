@@ -12,7 +12,7 @@ export function AiBriefBox({ briefId, plan }: { briefId?: string; plan?: string 
     <ActionForm action={aiFillBrief} pendingText="AI đang đọc brief, khoảng 20–60 giây…" className="grid gap-2 rounded-lg border border-accent/30 bg-accent-soft/40 p-3">
       <input type="hidden" name="id" value={briefId ?? ''} />
       <label className="block">
-        <span className="label">Tải file brief / content plan của brand (PDF hoặc ảnh, tối đa 18 MB)</span>
+        <span className="label">Tải file brief / content plan của brand (PDF hoặc ảnh, tối đa 30 MB)</span>
         <input type="file" name="file" accept="application/pdf,image/png,image/jpeg,image/webp" className="block w-full text-[13px] text-ink-2 file:mr-3 file:cursor-pointer file:rounded-md file:border file:border-line file:bg-surface file:px-3 file:py-1.5 file:text-[13px] file:text-ink" />
         <span className="mt-0.5 block text-xs text-ink-3">Brief trên Canva: mở link → Chia sẻ → Tải xuống → PDF, rồi chọn file ở đây. AI đọc được cả chữ trong hình.</span>
       </label>

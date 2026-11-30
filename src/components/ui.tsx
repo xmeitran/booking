@@ -26,6 +26,8 @@ export function NavLink({ href, children }: { href: string; children: React.Reac
   );
 }
 
+const MAX_UPLOAD_MB = 30; // khớp MAX_BRIEF_FILE (matching/actions.ts), dưới trần 32 MB của nginx và server action
+
 /** Form gọi server action trả về lỗi (string) hoặc redirect. Không reset ô nhập khi lỗi. */
 export function ActionForm({
   action,
@@ -39,12 +41,18 @@ export function ActionForm({
   children: React.ReactNode;
 }) {
   const [error, run, pending] = useActionState(action, null);
+  const [tooBig, setTooBig] = useState<string | null>(null);
+  const msg = tooBig ?? error;
   return (
     <form
       className={className}
       onSubmit={(e) => {
         e.preventDefault();
         const fd = new FormData(e.currentTarget);
+        // nginx (client_max_body_size 32m) và Next (bodySizeLimit 32mb) chặn body lớn trước khi tới action → trang sập. Chặn sớm ở đây.
+        const mb = [...fd.values()].reduce((s, v) => s + (v instanceof File ? v.size : 0), 0) / 1048576;
+        if (mb > MAX_UPLOAD_MB) return setTooBig(`File ${mb.toFixed(1).replace('.', ',')} MB, quá giới hạn ${MAX_UPLOAD_MB} MB. Từ Canva tải PDF bản Chuẩn (không chọn In), hoặc bớt trang rồi thử lại.`);
+        setTooBig(null);
         startTransition(() => run(fd));
       }}
     >
@@ -52,9 +60,9 @@ export function ActionForm({
         {children}
       </fieldset>
       {pending && pendingText && <p role="status" className="col-span-full text-xs text-accent">{pendingText}</p>}
-      {error && (
+      {msg && (
         <p role="alert" className="col-span-full rounded-md bg-critical-soft px-3 py-2 text-critical">
-          {error}
+          {msg}
         </p>
       )}
     </form>
