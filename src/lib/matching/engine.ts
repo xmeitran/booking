@@ -296,33 +296,33 @@ function autoScoreRaw(id: string, s: Subject, ctx: Context, kl: string | null, d
       const v = [share != null && `GMV ${ctx.category} ${pct(share)}`, typed != null && `tệp kênh ${s.niche}${typed === 5 ? ' khớp' : ' không khớp'} SKU`].filter(Boolean).join('; ');
       return [Math.round(avg(scores)!), v];
     }
-    case 'B1': return m?.medianViews != null && m.followers ? [band(m.medianViews / m.followers, BANDS.B1), `${pct(m.medianViews / m.followers, 1)} (${vn.format(m.medianViews)} / ${vn.format(m.followers)})`] : [null, null];
+    case 'B1': return m?.medianViews != null && m.followers ? [band(m.medianViews / m.followers, BANDS.B1), `${pct(m.medianViews / m.followers, 1)} (${vn.format(m.medianViews)} view / ${vn.format(m.followers)} follower)`] : [null, null];
     case 'B2': return m?.er != null ? [band(m.er, BANDS.B2), pct(m.er, 1)] : [null, null];
     case 'C1': {
       if (m?.gmv == null || !m.ecVideos) return [null, m?.ecVideos === 0 ? 'Không có video gắn giỏ' : null];
       const per = m.gmv / m.ecVideos;
-      if (!bm?.gmvPerVideo) return [null, `${money(per)} / video (chưa có benchmark)`];
-      return [band(per / bm.gmvPerVideo, BANDS.C1), `${money(per)} / video = ${pct(per / bm.gmvPerVideo)} benchmark ${bmKl ?? 'chung'}`];
+      if (!bm?.gmvPerVideo) return [null, `${money(per)}/video · chưa có mức chuẩn`];
+      return [band(per / bm.gmvPerVideo, BANDS.C1), `${money(per)}/video · ${pct(per / bm.gmvPerVideo)} mức chuẩn ${bmKl ?? 'chung'}`];
     }
     case 'C2': {
       const aired = s.history.bookings.filter((b) => b.airDate);
-      if (!aired.length) return [1, 'Chưa từng làm video cho UpBase'];
+      if (!aired.length) return [1, 'Chưa có video với UpBase'];
       if (aired.length <= 3) return [3, `${aired.length} video với UpBase`];
       const g = avg(aired.map((b) => b.gmv30).filter((x): x is number => x != null));
       const good = g != null && bm?.gmvPerVideo ? g >= bm.gmvPerVideo : null;
-      return [good ? 5 : 4, `${aired.length} video với UpBase${g != null ? `, GMV 30 ngày TB ${money(g)}` : ''}${good === false ? ' (dưới benchmark)' : ''}`];
+      return [good ? 5 : 4, `${aired.length} video với UpBase${g != null ? ` · GMV 30 ngày TB ${money(g)}` : ''}${good === false ? ' (dưới mức chuẩn)' : ''}`];
     }
     case 'E1': case 'TE1': {
       const { price, source } = priceOf(s, d);
       if (!price || !m?.medianViews) return [null, price ? 'Chưa có view trung vị' : 'Chưa có giá'];
       const cpv = price / m.medianViews;
-      if (id === 'TE1') return [band(cpv, BANDS.TE1), `${money(cpv)} / view (${source})`];
-      if (!bm?.cpv) return [null, `CPV ${money(cpv)} (chưa có benchmark)`];
-      return [band(cpv / bm.cpv, BANDS.E1), `CPV ${money(cpv)} = ${(cpv / bm.cpv).toFixed(2).replace('.', ',')}× benchmark ${bmKl ?? 'chung'} (${source})`];
+      if (id === 'TE1') return [band(cpv, BANDS.TE1), `${money(cpv)}/view · ${source}`];
+      if (!bm?.cpv) return [null, `${money(cpv)}/view · chưa có mức chuẩn`];
+      return [band(cpv / bm.cpv, BANDS.E1), `${money(cpv)}/view · ${(cpv / bm.cpv).toFixed(2).replace('.', ',')}× mức chuẩn ${bmKl ?? 'chung'} · ${source}`];
     }
     case 'E2': {
       const last3 = [...s.history.ratings].sort((a, b) => +b.at - +a.at).slice(0, 3);
-      if (!last3.length) return [null, 'Chưa có rating: không tính'];
+      if (!last3.length) return [null, 'Chưa có đánh giá'];
       const v = avg(last3.map((r) => r.stars))!;
       return [band(v, BANDS.E2), `${v.toFixed(1).replace('.', ',')} sao (${last3.length} job gần nhất)`];
     }
@@ -369,7 +369,7 @@ function part(c: Criterion, s: Subject, ctx: Context, kl: string | null, d: Decl
   // Điểm AI chỉ là gợi ý: không tính như Booker chấm.
   if (mm && mm.by !== 'AI') return { id: c.id, label: c.label, score: mm.score, value: mm.note ? `Booker: ${mm.note}` : 'Booker chấm', manual: true, auto: c.auto, gap, why: gap ? value ?? undefined : undefined };
   if (c.auto && !gap) return { id: c.id, label: c.label, score: auto, value, auto: true, src, x };
-  if (c.id === 'E2' && value?.startsWith('Chưa có rating')) return { id: c.id, label: c.label, score: null, value, auto: true, na: true };
+  if (c.id === 'E2' && value === 'Chưa có đánh giá') return { id: c.id, label: c.label, score: null, value, auto: true, na: true };
   const ai = mm ? `AI gợi ý ${mm.score}/5${mm.note ? `: ${mm.note}` : ''}` : null;
   return {
     id: c.id, label: c.label, score: null, value: gap ? value ?? 'Thiếu số liệu' : ai ?? 'Chưa chấm', auto: c.auto, gap, missing: true,

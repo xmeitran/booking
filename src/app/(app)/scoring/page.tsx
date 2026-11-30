@@ -166,17 +166,17 @@ export default async function ScoringPage({ searchParams }: { searchParams: Prom
       <div className="mb-5">
         <h1 className="text-xl font-semibold">Cơ chế tính điểm</h1>
         <p className="mt-1 max-w-4xl text-[13px] text-ink-2">
-          Cách app chấm KOC ở Creator matching. Trang này đọc thẳng cấu hình đang chạy, nên luôn khớp với điểm trong các đợt. Muốn kiểm một KOC cụ thể, xem mục cuối.
+          Quy tắc chấm điểm KOC trong Creator matching, đọc trực tiếp từ cấu hình đang áp dụng.
         </p>
       </div>
 
       <Section n={1} title="Thứ tự tính">
         <ol className="grid gap-3 md:grid-cols-4">
           {[
-            ['Loại trước khi chấm', 'KOC dính một điều kiện loại (mục 6) thì bị loại, không xét điểm. Thiếu số liệu thì không loại, chỉ ghi "chưa rõ".'],
-            ['Chấm từng tiêu chí 1–5', 'Máy tự tính theo bậc ở mục 4 khi có số liệu (lấy lần lượt: DWH → Lark → số Booker đã nhập). Thiếu số: Booker nhập số hoặc chấm cảm nhận. Mục xem bằng mắt: Booker chấm.'],
-            ['Điểm nhóm', 'Trung bình các tiêu chí đã có điểm trong nhóm, làm tròn 0,1. Không có điểm tạm tính.'],
-            ['Tổng điểm 0–100', 'Tổng = Σ (điểm nhóm × trọng số) ÷ 5, chia lại trên phần trọng số có điểm. Đủ mọi mục mới là điểm chính thức, xếp kết luận (mục 3) và cho Lead duyệt.'],
+            ['Loại trước khi chấm', 'KOC vi phạm điều kiện loại (mục 6) không được chấm điểm. Thiếu dữ liệu không bị loại.'],
+            ['Chấm từng tiêu chí 1–5', 'Tự động theo thang (mục 4) khi có dữ liệu: DWH → Lark → Booker nhập. Tiêu chí đánh giá do Booker chấm.'],
+            ['Điểm nhóm', 'Trung bình các tiêu chí đã có điểm, làm tròn 0,1.'],
+            ['Tổng điểm 0–100', 'Σ (điểm nhóm / 5 × trọng số), quy đổi trên các nhóm có điểm. Đủ tiêu chí: điểm chính thức.'],
           ].map(([t, d], i) => (
             <li key={t} className="rounded-lg border border-line bg-surface p-3">
               <div className="mb-1 text-xs font-medium text-ink-3">Bước {i + 1}</div>
@@ -224,7 +224,7 @@ export default async function ScoringPage({ searchParams }: { searchParams: Prom
         </div>
       </Section>
 
-      <Section n={4} title="Tiêu chí chấm điểm" note='Máy tự tính khi có số liệu; Booker sửa đè được, có ghi lý do. Bậc "a–b" nghĩa là từ a đến dưới b. Tiêu chí Booker chấm dùng thang 1 / 3 / 5 (chấm 2 hoặc 4 khi ở giữa).'>
+      <Section n={4} title="Tiêu chí chấm điểm" note='Bậc “a–b”: từ a đến dưới b. Tiêu chí Booker: thang 1 / 3 / 5 (2, 4 là mức giữa). Booker có thể điều chỉnh điểm tự động.'>
         <div className="space-y-5">
           {groupsAE.map((g) => (
             <div key={g}>
@@ -235,11 +235,11 @@ export default async function ScoringPage({ searchParams }: { searchParams: Prom
         </div>
       </Section>
 
-      <Section n={5} title={`Thư viện "${GROUP_LABEL.G0}"`} note='Brand chọn 3–5 tiêu chí ở Danh mục brand. "Bắt buộc": chỉ dùng để lọc, dưới 3 điểm thì Không hợp tác, không cộng vào điểm. "Cộng điểm": lấy trung bình thành điểm nhóm.'>
+      <Section n={5} title={`Thư viện "${GROUP_LABEL.G0}"`} note='Brand chọn 3–5 tiêu chí. Bắt buộc: chỉ để lọc (dưới 3 điểm là Không hợp tác). Cộng điểm: tính vào điểm nhóm.'>
         <CriteriaTable list={GROUP0} />
       </Section>
 
-      <Section n={6} title="Điều kiện loại trước khi chấm" note="Máy tự kiểm khi có số liệu. Thiếu số liệu thì không loại.">
+      <Section n={6} title="Điều kiện loại trước khi chấm" note="Kiểm tra tự động khi có dữ liệu; thiếu dữ liệu không bị loại.">
         <div className="overflow-x-auto rounded-lg border border-line bg-surface">
           <table className="tbl">
             <thead><tr><th className="w-64">Điều kiện</th><th>Quy tắc</th><th className="w-[38%]">Dựa vào</th></tr></thead>
@@ -255,7 +255,7 @@ export default async function ScoringPage({ searchParams }: { searchParams: Prom
         </p>
       </Section>
 
-      <Section n={7} title="Số liệu Booker bổ sung" note={`Khi DWH và Lark đều không có số, Booker tự tìm (TikTok Shop Affiliate, kênh KOC, hỏi KOC) và nhập ở popup Chấm điểm (bước 5). Số đã nhập lưu vào hồ sơ KOC ở Danh bạ, mọi đợt sau tự dùng lại; quá ${STALE_DAYS} ngày thì hiện nhắc cập nhật. Không tìm được thì chấm cảm nhận 1–5.`}>
+      <Section n={7} title="Dữ liệu Booker bổ sung" note={`Dùng khi DWH và Lark không có dữ liệu. Nhập ở popup Chấm điểm (bước 5), lưu vào hồ sơ KOC, cần cập nhật sau ${STALE_DAYS} ngày. Không có dữ liệu: Booker chấm 1–5.`}>
         <div className="overflow-x-auto rounded-lg border border-line bg-surface">
           <table className="tbl">
             <thead><tr><th>Số liệu</th><th>Đơn vị</th><th>Tìm ở đâu</th><th>Dùng cho tiêu chí</th></tr></thead>
@@ -272,7 +272,7 @@ export default async function ScoringPage({ searchParams }: { searchParams: Prom
         </div>
       </Section>
 
-      <Section n={8} title="Kiểm tra điểm 1 KOC" note="Chọn đợt và KOC để xem điểm được tính qua 4 bước: chấm từng tiêu chí bằng số liệu của KOC, điểm nhóm, quy ra thang 100 theo trọng số, cộng lại và xếp loại.">
+      <Section n={8} title="Phân tích điểm một KOC" note="Chọn đợt và KOC để xem chi tiết 4 bước tính điểm.">
         <div id="kiem-tra"><Checker briefId={sp.brief} handle={sp.koc} /></div>
       </Section>
     </>

@@ -6,13 +6,13 @@
 // Luồng 7 bước (feedback B2C 27/11/2026): gộp tìm + lọc tự động; gộp chọn liên hệ + hỏi giá; duyệt + đẩy sang Listing cùng một bước.
 // title: tên bước; todo: việc cần làm (ô "Việc cần làm" đầu bước).
 export const STEPS = [
-  { n: 1, title: 'Nhập yêu cầu', hint: 'Brand, sản phẩm, cần bao nhiêu KOC, air khi nào, yêu cầu nội dung', todo: 'Kiểm tra yêu cầu của đợt (thiếu thì bấm "Sửa yêu cầu" hoặc dán brief cho AI điền), rồi bấm "Tìm KOC".' },
-  { n: 2, title: 'Tìm & Lọc KOC', hint: 'Xem tập KOC tìm được, lọc thô theo số liệu', todo: 'Xem phễu: hệ thống tìm được bao nhiêu KOC, loại bao nhiêu và vì sao. Dùng "Bộ lọc theo số liệu" (follower, view, GMV, tệp follower, cấp KOC…) để xem nhanh tập KOC. KOC bị loại sai thì Lead bấm "Giữ lại". Chọn KOC ở bước 3.' },
-  { n: 3, title: 'Kiểm tra nội dung', hint: 'Xem kênh: Chọn, Loại hoặc Xem chi tiết', todo: 'Lọc nhanh nhóm KOC cần (follower, tệp follower…), mở kênh các KOC điểm sơ bộ cao và xem video gần đây. Ổn thì bấm "Chọn" (sang bước Hỏi giá), có vấn đề thì bấm "Loại" và ghi lý do. Tick ô đầu bảng để chọn cả trang.' },
-  { n: 4, title: 'Hỏi giá KOC', hint: 'Liên hệ, ghi giá và cam kết của KOC', todo: 'Liên hệ từng KOC đã chọn (Zalo / hồ sơ ở cột đầu), bấm "Nhập giá" để ghi giá và cam kết. Cột "Chi phí / view" cho biết giá rẻ hay đắt so với mức chuẩn. Có giá và cam kết thì KOC chuyển "Đã báo giá".' },
-  { n: 5, title: 'Chấm điểm', hint: 'Bổ sung số liệu còn thiếu và chấm các mục bằng mắt', todo: 'Bấm "Chấm điểm" ở từng KOC: nhập số liệu còn thiếu (lưu vào hồ sơ KOC, lần sau tự hiện) và chấm 1–5 các mục xem bằng mắt (Tone khớp brand, độ ổn định view, hook, demo, hình & tiếng). Đủ mục thì có điểm chính thức.' },
-  { n: 6, title: 'Lead B2C duyệt', hint: 'Lead duyệt hoặc loại, rồi đẩy list sang Listing', todo: 'Lead so KOC bằng điểm phù hợp, dải điểm nhóm, giá và chi phí / view, rồi bấm "Duyệt" hoặc "Loại" (hoặc "Duyệt toàn bộ" các KOC đủ điểm). Duyệt xong bấm "Đẩy sang Listing" ở khung trên cùng (hoặc tải Excel gửi brand).' },
-  { n: 7, title: 'Sau khi air', hint: 'Ghi kết quả: book lại, vào KOC core hay dừng', todo: 'Khi video đã air, bấm "Ghi kết quả" ở từng KOC: đạt KPI không, đúng hạn không, và quyết định lần sau.' },
+  { n: 1, title: 'Nhập yêu cầu', hint: 'Brand, sản phẩm, số KOC, thời gian air, yêu cầu nội dung', todo: 'Kiểm tra yêu cầu đợt (hoặc dùng AI đọc brief), sau đó chọn "Tìm KOC".' },
+  { n: 2, title: 'Tìm & Lọc KOC', hint: 'Tập KOC tìm được và lọc theo dữ liệu', todo: 'Xem kết quả tìm và lý do loại; dùng bộ lọc để thu hẹp tập KOC. Chọn KOC ở bước 3.' },
+  { n: 3, title: 'Kiểm tra nội dung', hint: 'Xem kênh, chọn hoặc loại', todo: 'Xem kênh và video nổi bật. KOC phù hợp: "Chọn". Không phù hợp: "Loại" kèm lý do.' },
+  { n: 4, title: 'Hỏi giá KOC', hint: 'Liên hệ, ghi giá và cam kết', todo: 'Liên hệ KOC đã chọn, ghi giá và cam kết qua "Nhập giá".' },
+  { n: 5, title: 'Chấm điểm', hint: 'Bổ sung dữ liệu, Booker chấm', todo: 'Bổ sung dữ liệu còn thiếu và chấm các tiêu chí Booker. Đủ tiêu chí → điểm chính thức.' },
+  { n: 6, title: 'Lead B2C duyệt', hint: 'Duyệt và chuyển sang Listing', todo: 'Lead duyệt hoặc loại từng KOC (hoặc duyệt toàn bộ KOC đủ tiêu chí), sau đó chuyển sang Listing.' },
+  { n: 7, title: 'Sau khi air', hint: 'Ghi kết quả hợp tác', todo: 'Ghi kết quả từng KOC: KPI, tiến độ và quyết định cho lần sau.' },
 ] as const;
 
 /**
@@ -109,44 +109,44 @@ export const band = (v: number, bands: Bands) => bands.find(([upTo]) => v < upTo
  */
 export type Criterion = { id: string; group: Group; label: string; measure: string; scale: [string, string, string]; auto?: boolean; channels?: Channel[]; notChannels?: Channel[] };
 export const CRITERIA: Criterion[] = [
-  { id: 'A1', group: 'A', label: 'Tệp follower khớp TA', measure: '% follower khớp giới tính, tuổi, vùng của SKU', scale: ['< 40%', '50–70%', '> 70%'], auto: true },
-  { id: 'A2', group: 'A', label: 'Niche & ngành', measure: 'Tỷ trọng GMV ngành của brand (thay % video cùng ngành); khớp tệp kênh ưu tiên của SKU', scale: ['< 20%', '30–60%', '> 60%'], auto: true },
-  { id: 'A3', group: 'A', label: 'Tone khớp brand', measure: 'So tone kênh với brand và đối thủ (AI gợi ý từ video nổi bật; B2C quyết định)', scale: ['Lệch tone', 'Trung tính', 'Có thể là gương mặt brand'] },
+  { id: 'A1', group: 'A', label: 'Tệp follower khớp TA', measure: '% follower khớp giới tính, độ tuổi, khu vực của sản phẩm', scale: ['< 40%', '50–70%', '> 70%'], auto: true },
+  { id: 'A2', group: 'A', label: 'Niche & ngành', measure: '% GMV thuộc ngành của brand; tệp kênh so với tệp ưu tiên', scale: ['< 20%', '30–60%', '> 60%'], auto: true },
+  { id: 'A3', group: 'A', label: 'Tone khớp brand', measure: 'Mức phù hợp phong cách kênh với brand (AI gợi ý, Booker quyết định)', scale: ['Lệch tone', 'Trung tính', 'Có thể là gương mặt brand'] },
   { id: 'B1', group: 'B', label: 'Tỉ lệ xem (view ÷ follower)', measure: 'View trung bình ÷ follower', scale: ['< 5%', '10–20%', '> 30%'], auto: true, notChannels: ['Threads'] },
   { id: 'B2', group: 'B', label: 'Tỉ lệ tương tác', measure: '(like + comment + share) ÷ view', scale: ['< 2%', '4–6%', '> 8%'], auto: true, notChannels: ['Threads'] },
-  { id: 'B3', group: 'B', label: 'Độ ổn định view', measure: 'Số video trong 10 video gần nhất đạt ≥ 50% view trung vị', scale: ['≤ 4/10', '6–7/10', '≥ 8/10'], notChannels: ['Threads'] },
+  { id: 'B3', group: 'B', label: 'Độ ổn định view', measure: 'Số video đạt ≥ 50% view trung bình trong 10 video gần nhất', scale: ['≤ 4/10', '6–7/10', '≥ 8/10'], notChannels: ['Threads'] },
   { id: 'TB1', group: 'B', label: 'View TB 10 bài gần nhất', measure: 'Threads: view trung bình 10 bài gần nhất', scale: ['< 200', '200–500', '> 1.000'], channels: ['Threads'] },
   { id: 'TB2', group: 'B', label: 'ER Threads', measure: 'Reply + repost trung bình mỗi bài', scale: ['Ít reply, không repost', 'Reply đều', 'Reply dài, tranh luận, repost'], channels: ['Threads'] },
   { id: 'TB3', group: 'B', label: 'View bài cao nhất 30 ngày', measure: 'Threads: view bài cao nhất trong 30 ngày', scale: ['Chưa có bài > 2K', 'Có bài 5K–10K', 'Có bài > 10K'], channels: ['Threads'] },
-  { id: 'C1', group: 'C', label: 'GMV mỗi video gắn giỏ', measure: 'GMV 30 ngày ÷ số video gắn giỏ, so benchmark GMV/video theo KL', scale: ['< 50%', '80–120%', '> 150%'], auto: true },
-  { id: 'C2', group: 'C', label: 'Đã làm với UpBase', measure: 'Video đã làm cho UpBase (data seller: view, GMV 30 ngày)', scale: ['Chưa từng', '1–3 video', '> 3 video, có đơn tốt'], auto: true },
-  { id: 'D1', group: 'D', label: 'Hook & storytelling', measure: '3 giây đầu, pain point, lồng SP tự nhiên, CTA rõ (5 video gần nhất)', scale: ['Đọc QC khô', 'Có hook, lồng được SP', 'Hook mạnh, lồng tự nhiên, CTA rõ'], notChannels: ['Threads'] },
-  { id: 'D2', group: 'D', label: 'Demo & USP', measure: 'Nói đúng USP / RTB, demo thật, không claim quá', scale: ['Chung chung / claim quá', 'Đúng USP', 'Demo thuyết phục'] },
+  { id: 'C1', group: 'C', label: 'GMV mỗi video gắn giỏ', measure: 'GMV 30 ngày ÷ số video gắn giỏ, so với mức chuẩn cùng cấp KOC', scale: ['< 50%', '80–120%', '> 150%'], auto: true },
+  { id: 'C2', group: 'C', label: 'Đã làm với UpBase', measure: 'Số video đã làm với UpBase và GMV 30 ngày', scale: ['Chưa từng', '1–3 video', '> 3 video, có đơn tốt'], auto: true },
+  { id: 'D1', group: 'D', label: 'Hook & storytelling', measure: 'Mở đầu, cách lồng sản phẩm và lời kêu gọi (5 video gần nhất)', scale: ['Đọc QC khô', 'Có hook, lồng được SP', 'Hook mạnh, lồng tự nhiên, CTA rõ'], notChannels: ['Threads'] },
+  { id: 'D2', group: 'D', label: 'Demo & USP', measure: 'Truyền tải đúng USP, demo thực tế, không nói quá', scale: ['Chung chung / claim quá', 'Đúng USP', 'Demo thuyết phục'] },
   { id: 'D3', group: 'D', label: 'Kỹ thuật hình & tiếng', measure: 'Ánh sáng, khung hình, âm thanh, phụ đề', scale: ['Kém', 'Ổn', 'Chuyên nghiệp'], notChannels: ['Threads'] },
   { id: 'TD1', group: 'D', label: 'Hook & kỹ thuật viết', measure: 'Threads: kể chuyện, quan điểm, trải nghiệm thật', scale: ['Văn mẫu QC', 'Tự nhiên', 'Cá tính rõ, tạo tranh luận'], channels: ['Threads'] },
   { id: 'TD3', group: 'D', label: 'Kỹ thuật hình', measure: 'Threads: ảnh thật, screenshot, SP thật', scale: ['Ảnh AI / stock', 'Ảnh thật', 'Ảnh trải nghiệm đúng ngữ cảnh'], channels: ['Threads'] },
-  { id: 'E1', group: 'E', label: 'Chi phí / view', measure: 'Giá ÷ view trung vị, so benchmark CPV theo KL', scale: ['> 1,5×', '≈ 1×', '< 0,7×'], auto: true, notChannels: ['Threads'] },
-  { id: 'TE1', group: 'E', label: 'CPV Threads', measure: 'Giá ÷ view TB (mục tiêu ≤ 500 ₫; cast thị trường ~200K / bài)', scale: ['> 800 ₫', '300–500 ₫', '< 300 ₫'], auto: true, channels: ['Threads'] },
-  { id: 'E2', group: 'E', label: 'Rating Booker', measure: 'TB sao 3 job gần nhất; KOC mới chưa có rating tính 3 điểm', scale: ['< 2,5', '3–3,9', '≥ 4,5'], auto: true },
-  { id: 'E3', group: 'E', label: 'Lịch sử UpBase 6 tháng', measure: '% job đạt KPI view/GMV, % air đúng hạn', scale: ['Không đạt KPI hoặc trễ ≥ 2 lần', 'Chưa hợp tác / đạt KPI 1 lần', 'Đạt KPI ≥ 2 lần, 100% đúng hạn'], auto: true },
+  { id: 'E1', group: 'E', label: 'Chi phí / view', measure: 'Giá ÷ view trung bình, so với mức chuẩn cùng cấp KOC', scale: ['> 1,5×', '≈ 1×', '< 0,7×'], auto: true, notChannels: ['Threads'] },
+  { id: 'TE1', group: 'E', label: 'CPV Threads', measure: 'Giá ÷ view trung bình (mục tiêu ≤ 500 ₫/view)', scale: ['> 800 ₫', '300–500 ₫', '< 300 ₫'], auto: true, channels: ['Threads'] },
+  { id: 'E2', group: 'E', label: 'Rating Booker', measure: 'Điểm sao trung bình 3 job gần nhất', scale: ['< 2,5', '3–3,9', '≥ 4,5'], auto: true },
+  { id: 'E3', group: 'E', label: 'Lịch sử UpBase 6 tháng', measure: 'Đạt KPI và đúng hạn trong 6 tháng', scale: ['Không đạt KPI hoặc trễ ≥ 2 lần', 'Chưa hợp tác / đạt KPI 1 lần', 'Đạt KPI ≥ 2 lần, 100% đúng hạn'], auto: true },
   { id: 'TE4', group: 'E', label: 'Sẵn sàng air theo wave', measure: 'Threads: có sample, đúng khung giờ, nộp demo đúng hạn', scale: ['Không sample, air tuỳ ý', 'Air theo lịch', 'Có sample, nhận wave, đã trong Group Core'], channels: ['Threads'] },
 ];
 
 /** Thư viện tiêu chí nhóm 0: brand chọn 3–5, mỗi tiêu chí "Bắt buộc" (lọc) hoặc "Cộng điểm" (chấm 1/3/5). */
 export const GROUP0: Criterion[] = [
-  { id: 'G0_PORTRAIT', group: 'G0', label: 'Chân dung khớp brand', measure: 'Đối chiếu giới tính, tuổi, ngoại hình, visual bắt buộc của SKU trong video', scale: ['Không khớp', 'Khớp 1 phần', 'Khớp hoàn toàn, có minh chứng'] },
+  { id: 'G0_PORTRAIT', group: 'G0', label: 'Chân dung khớp brand', measure: 'Giới tính, độ tuổi, ngoại hình so với yêu cầu của sản phẩm', scale: ['Không khớp', 'Khớp 1 phần', 'Khớp hoàn toàn, có minh chứng'] },
   { id: 'G0_REAL', group: 'G0', label: 'Trải nghiệm thật với vấn đề SP', measure: 'Số video nói về vấn đề của SP trong 90 ngày', scale: ['0', '1–2', '≥ 3, có before/after'] },
   { id: 'G0_PREMIUM', group: 'G0', label: 'Hình ảnh cao cấp', measure: '% trong 10 video đạt checklist (bối cảnh gọn, sáng, trang phục chỉn chu)', scale: ['< 30%', '50–70%', '> 80% và từng làm brand premium'] },
-  { id: 'G0_LIFESTYLE', group: 'G0', label: 'Kênh lifestyle', measure: '% video lifestyle / vlog / aesthetic và % video gắn giỏ trong 30 ngày', scale: ['Lifestyle < 30% hoặc gắn giỏ > 70%', 'Lifestyle 40–60%', 'Lifestyle > 60%, gắn giỏ < 40%'], auto: true },
-  { id: 'G0_VOICE', group: 'G0', label: 'Tone giọng tự nhiên', measure: 'Voice thật, chia sẻ trải nghiệm, nêu ưu–nhược (20 video)', scale: ['Đọc kịch bản công nghiệp', 'Tự nhiên một phần', 'Tự nhiên, có trải nghiệm riêng'] },
-  { id: 'G0_VISUAL', group: 'G0', label: 'Visual thật, không filter', measure: '≥ 2/3 video quay da / tóc / tay thật; 0 video filter làm mịn da hoặc đổi màu bao bì', scale: ['Lạm dụng filter', 'Ít filter', 'Đạt chuẩn'] },
-  { id: 'G0_REGION', group: 'G0', label: 'Tệp theo vùng miền', measure: '% follower tại khu vực SKU yêu cầu', scale: ['< 40%', '50–60%', '> 70%'], auto: true },
-  { id: 'G0_AFFORD', group: 'G0', label: 'Khả năng chi trả', measure: 'GMV trung bình / người mua của KOC ÷ giá SKU', scale: ['< 50%', '50–80%', '≥ 80%'], auto: true },
-  { id: 'G0_FEWBOOK', group: 'G0', label: 'Ít booking', measure: '% video tài trợ 30 ngày; số brand cùng ngành đã review', scale: ['> 70% hoặc ≥ 3 brand', '40–60%', '< 30% và ≤ 1 brand'] },
+  { id: 'G0_LIFESTYLE', group: 'G0', label: 'Kênh lifestyle', measure: '% video lifestyle và % video gắn giỏ trong 30 ngày', scale: ['Lifestyle < 30% hoặc gắn giỏ > 70%', 'Lifestyle 40–60%', 'Lifestyle > 60%, gắn giỏ < 40%'], auto: true },
+  { id: 'G0_VOICE', group: 'G0', label: 'Tone giọng tự nhiên', measure: 'Giọng nói tự nhiên, chia sẻ trải nghiệm thật', scale: ['Đọc kịch bản công nghiệp', 'Tự nhiên một phần', 'Tự nhiên, có trải nghiệm riêng'] },
+  { id: 'G0_VISUAL', group: 'G0', label: 'Visual thật, không filter', measure: 'Hình ảnh thật, không lạm dụng filter', scale: ['Lạm dụng filter', 'Ít filter', 'Đạt chuẩn'] },
+  { id: 'G0_REGION', group: 'G0', label: 'Tệp theo vùng miền', measure: '% follower tại khu vực của sản phẩm', scale: ['< 40%', '50–60%', '> 70%'], auto: true },
+  { id: 'G0_AFFORD', group: 'G0', label: 'Khả năng chi trả', measure: 'Giá trị đơn trung bình của kênh ÷ giá sản phẩm', scale: ['< 50%', '50–80%', '≥ 80%'], auto: true },
+  { id: 'G0_FEWBOOK', group: 'G0', label: 'Ít booking', measure: '% video tài trợ 30 ngày, số brand cùng ngành', scale: ['> 70% hoặc ≥ 3 brand', '40–60%', '< 30% và ≤ 1 brand'] },
   { id: 'G0_FREQ', group: 'G0', label: 'Tần suất đăng', measure: 'Video / tuần trong 30 ngày', scale: ['< 1', '2–3', '≥ 4'], auto: true },
   { id: 'G0_FORMAT', group: 'G0', label: 'Đúng format', measure: '% trong 10 video đúng format brief', scale: ['< 50%', '50–80%', '> 80%'] },
-  { id: 'G0_ADS', group: 'G0', label: 'Ads code / reup', measure: 'Số ngày ads code KOC đồng ý so yêu cầu; reup đa kênh (khi nhập giá)', scale: ['Không đồng ý', 'Thiếu ngày', 'Đủ ngày + reup đa kênh'], auto: true },
-  { id: 'G0_SCRIPT', group: 'G0', label: 'Nhận duyệt kịch bản, lịch air', measure: 'Số vòng sửa KOC nhận, air đúng khung giờ (khi nhập giá)', scale: ['Không sửa, air tuỳ ý', '1 vòng', '2 vòng, đúng giờ'], auto: true },
+  { id: 'G0_ADS', group: 'G0', label: 'Ads code / reup', measure: 'Số ngày ads code và kênh reup KOC đồng ý', scale: ['Không đồng ý', 'Thiếu ngày', 'Đủ ngày + reup đa kênh'], auto: true },
+  { id: 'G0_SCRIPT', group: 'G0', label: 'Nhận duyệt kịch bản, lịch air', measure: 'Số vòng sửa và khung giờ air KOC nhận', scale: ['Không sửa, air tuỳ ý', '1 vòng', '2 vòng, đúng giờ'], auto: true },
 ];
 export const ALL_CRITERIA = [...GROUP0, ...CRITERIA];
 export const criterion = (id: string) => ALL_CRITERIA.find((c) => c.id === id);
@@ -192,18 +192,18 @@ export type MetricKey = 'followers' | 'medianViews' | 'er' | 'gmv' | 'ecVideos' 
 export type MetricEntry = { v: number | string; at: string; by?: string };
 export type KocMetrics = { lark?: Partial<Record<MetricKey, MetricEntry>>; booker?: Partial<Record<MetricKey, MetricEntry>> };
 export const METRIC_INPUTS: { key: MetricKey; label: string; unit: '%' | '₫' | 'số' | 'chữ'; hint: string }[] = [
-  { key: 'medianViews', label: 'View trung bình / video', unit: 'số', hint: 'Trung bình view 10 video gần nhất trên kênh' },
-  { key: 'er', label: 'Tỉ lệ tương tác', unit: '%', hint: '(like + comment + share) ÷ view, trên TikTok Shop Affiliate' },
-  { key: 'gmv', label: 'GMV 30 ngày', unit: '₫', hint: 'TikTok Shop Affiliate → trang creator' },
-  { key: 'ecVideos', label: 'Số video gắn giỏ 30 ngày', unit: 'số', hint: 'TikTok Shop Affiliate → trang creator' },
-  { key: 'unitsSold', label: 'Lượt bán 30 ngày', unit: 'số', hint: 'TikTok Shop Affiliate → trang creator' },
-  { key: 'aov', label: 'Giá trị 1 đơn (AOV)', unit: '₫', hint: 'TikTok Shop Affiliate → trang creator' },
-  { key: 'female', label: '% follower nữ', unit: '%', hint: 'Affiliate hoặc xin KOC ảnh chụp phân tích follower' },
-  { key: 'age18_24', label: '% follower 18–24 tuổi', unit: '%', hint: 'Affiliate hoặc ảnh chụp của KOC' },
-  { key: 'age25_34', label: '% follower 25–34 tuổi', unit: '%', hint: 'Affiliate hoặc ảnh chụp của KOC' },
-  { key: 'age35plus', label: '% follower từ 35 tuổi', unit: '%', hint: 'Affiliate hoặc ảnh chụp của KOC' },
-  { key: 'regionName', label: 'Tỉnh / thành nhiều follower nhất', unit: 'chữ', hint: 'Ghi đủ tên tỉnh, VD Hồ Chí Minh' },
-  { key: 'regionShare', label: '% follower ở tỉnh đó', unit: '%', hint: 'Affiliate hoặc ảnh chụp của KOC' },
+  { key: 'medianViews', label: 'View trung bình / video', unit: 'số', hint: 'Trung bình 10 video gần nhất' },
+  { key: 'er', label: 'Tỉ lệ tương tác', unit: '%', hint: 'Nguồn: TikTok Shop Affiliate' },
+  { key: 'gmv', label: 'GMV 30 ngày', unit: '₫', hint: 'Nguồn: TikTok Shop Affiliate' },
+  { key: 'ecVideos', label: 'Số video gắn giỏ 30 ngày', unit: 'số', hint: 'Nguồn: TikTok Shop Affiliate' },
+  { key: 'unitsSold', label: 'Lượt bán 30 ngày', unit: 'số', hint: 'Nguồn: TikTok Shop Affiliate' },
+  { key: 'aov', label: 'Giá trị 1 đơn (AOV)', unit: '₫', hint: 'Nguồn: TikTok Shop Affiliate' },
+  { key: 'female', label: '% follower nữ', unit: '%', hint: 'Nguồn: Affiliate hoặc KOC cung cấp' },
+  { key: 'age18_24', label: '% follower 18–24 tuổi', unit: '%', hint: 'Nguồn: Affiliate hoặc KOC cung cấp' },
+  { key: 'age25_34', label: '% follower 25–34 tuổi', unit: '%', hint: 'Nguồn: Affiliate hoặc KOC cung cấp' },
+  { key: 'age35plus', label: '% follower từ 35 tuổi', unit: '%', hint: 'Nguồn: Affiliate hoặc KOC cung cấp' },
+  { key: 'regionName', label: 'Tỉnh / thành nhiều follower nhất', unit: 'chữ', hint: 'Tên tỉnh đầy đủ, VD: Hồ Chí Minh' },
+  { key: 'regionShare', label: '% follower ở tỉnh đó', unit: '%', hint: 'Nguồn: Affiliate hoặc KOC cung cấp' },
 ];
 /** Ô số liệu Booker bổ sung cho từng tiêu chí máy tính khi kho thiếu số. */
 export const CRIT_INPUTS: Record<string, MetricKey[]> = {
@@ -212,7 +212,7 @@ export const CRIT_INPUTS: Record<string, MetricKey[]> = {
   G0_REGION: ['regionName', 'regionShare'], G0_AFFORD: ['aov'],
 };
 /** Thiếu do đợt / brand chưa khai (TA, ngành, giá, mức chuẩn): nhập số liệu KOC không giúp được, Booker chấm cảm nhận. */
-export const CONFIG_GAP = /^(Đợt chưa|Brand chưa|SKU chưa)|benchmark|Chưa có giá/;
+export const CONFIG_GAP = /^(Đợt chưa|Brand chưa|SKU chưa)|chưa có mức chuẩn|Chưa có giá/;
 /** Số Booker nhập quá số ngày này thì nhắc cập nhật. */
 export const STALE_DAYS = 30;
 export const tierOf = (total: number) => TIERS.find((t) => total >= t.min)!;

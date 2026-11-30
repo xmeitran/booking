@@ -70,12 +70,16 @@ export function ActionForm({
 }
 
 /** Hộp thoại mở bằng query (?edit=...), đóng bằng link về closeHref. Không cần state phía client. */
-export function Dialog({ title, closeHref, wide, children }: { title: string; closeHref: string; wide?: boolean; children: React.ReactNode }) {
+/** Popup. backHref: popup mở từ popup khác thì có nút "Quay lại" về đúng popup trước (✕ vẫn đóng hẳn). */
+export function Dialog({ title, closeHref, backHref, wide, children }: { title: string; closeHref: string; backHref?: string; wide?: boolean; children: React.ReactNode }) {
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-ink/30 px-4 py-10">
       <div role="dialog" aria-modal="true" aria-labelledby="dlg-title" className={`w-full ${wide ? 'max-w-4xl' : 'max-w-xl'} rounded-lg bg-surface shadow-lg`}>
-        <div className="flex items-center justify-between border-b border-line px-5 py-4">
-          <h2 id="dlg-title" className="text-base font-semibold">{title}</h2>
+        <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
+          <div className="flex min-w-0 items-center gap-3">
+            {backHref && <Link href={backHref} scroll={false} className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-line px-2.5 text-[13px] text-ink-2 hover:bg-canvas">← Quay lại</Link>}
+            <h2 id="dlg-title" className="truncate text-base font-semibold">{title}</h2>
+          </div>
           <Link href={closeHref} className="text-ink-3 hover:text-ink" aria-label="Đóng">✕</Link>
         </div>
         <div className="px-5 py-4">{children}</div>

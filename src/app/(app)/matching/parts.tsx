@@ -80,14 +80,14 @@ export function Total({ score }: { score: ScoreResult | null }) {
   if (score.complete === false) {
     const miss = score.missing ?? [];
     return (
-      <span className="inline-block w-24 text-left align-middle" title={`Điểm sơ bộ ${Math.round(score.total)}: tính trên ${score.filled}/${score.needed} mục đã có, chỉ để xếp thứ tự. Chính thức khi đủ mục (bước 5).\nCòn thiếu: ${miss.map((x) => x.label).join(', ')}`}>
+      <span className="inline-block w-24 text-left align-middle" title={`Điểm sơ bộ ${Math.round(score.total)} · ${score.filled}/${score.needed} tiêu chí có điểm.\nThiếu: ${miss.map((x) => x.label).join(', ')}`}>
         <span className="flex items-baseline gap-1"><span className="text-2xs text-ink-3">Sơ bộ</span><span className="tabular-nums text-ink-2">{Math.round(score.total)}</span></span>
         <span className="mt-0.5 block h-1 overflow-hidden rounded-full bg-sunken"><span className="block h-full rounded-full bg-warning" style={{ width: `${score.needed ? (score.filled / score.needed) * 100 : 0}%` }} /></span>
-        <span className="block text-2xs text-ink-3">có {score.filled}/{score.needed} mục</span>
+        <span className="block text-2xs text-ink-3">{score.filled}/{score.needed} tiêu chí</span>
       </span>
     );
   }
-  return <span className="text-base font-semibold tabular-nums" title="Điểm phù hợp chính thức: đủ mọi mục.">{Math.round(score.total)}</span>;
+  return <span className="text-base font-semibold tabular-nums" title="Điểm phù hợp chính thức">{Math.round(score.total)}</span>;
 }
 
 /** Tên ngắn của 6 nhóm điểm cho dải điểm nhóm. */
@@ -105,7 +105,7 @@ export function GroupStrip({ score }: { score: ScoreResult | null }) {
       {gs.map((g) => {
         const miss = g.parts.some((p) => p.missing);
         return (
-          <span key={g.group} className="flex w-8 flex-col items-center" title={`${GROUP_LABEL[g.group]}: ${g.score == null ? 'chưa có điểm' : `${String(g.score).replace('.', ',')}/5`}${miss ? ' · còn thiếu mục' : ''} · trọng số ${g.weight}%`}>
+          <span key={g.group} className="flex w-8 flex-col items-center" title={`${GROUP_LABEL[g.group]}: ${g.score == null ? 'chưa có điểm' : `${String(g.score).replace('.', ',')}/5`} · trọng số ${g.weight}%${miss ? ' · thiếu tiêu chí' : ''}`}>
             <span className="relative block h-5 w-2.5 overflow-hidden rounded-sm bg-sunken">
               {g.score != null && <span className={`absolute inset-x-0 bottom-0 ${tone(g.score)}`} style={{ height: `${(g.score / 5) * 100}%` }} />}
             </span>
@@ -123,7 +123,7 @@ export function CpvTag({ score, price, views }: { score: ScoreResult | null; pri
   // Booker đã chấm tay mục này (hoặc chưa có mức chuẩn): chỉ hiện số giá ÷ view, không xếp rẻ / đắt.
   if (!p || p.score == null || p.manual) return price && views ? <span className="whitespace-nowrap text-xs tabular-nums text-ink-2">{Math.round(price / views).toLocaleString('vi-VN')} ₫/view</span> : <span className="text-xs text-ink-3">—</span>;
   const [label, cls] = p.score >= 5 ? ['Rẻ', 'bg-positive-soft text-positive'] : p.score === 4 ? ['Khá rẻ', 'bg-positive-soft text-positive'] : p.score === 3 ? ['Ngang mức chuẩn', 'bg-accent-soft text-accent'] : p.score === 2 ? ['Hơi đắt', 'bg-warning-soft text-warning'] : ['Đắt', 'bg-critical-soft text-critical'];
-  const v = p.value?.match(/CPV ([\d.]+ ₫)/)?.[1];
+  const v = p.value?.match(/^([\d.]+ ₫)\/view/)?.[1];
   return <span className={`pill whitespace-nowrap ${cls}`} title={p.value ?? undefined}>{label}{v ? ` · ${v}/view` : ''}</span>;
 }
 
@@ -142,44 +142,47 @@ export const TopCategory = ({ m }: { m: Metrics | null | undefined }) => {
 };
 
 /**
- * Điểm ra thế nào: mỗi nhóm góp bao nhiêu điểm (điểm nhóm ÷ 5 × trọng số, quy về 100 trên phần trọng số có điểm).
- * Thanh dài theo trọng số, phần tô là phần nhóm đạt được; cộng các dòng ra đúng tổng.
+ * Điểm phù hợp theo nhóm: thanh dài theo trọng số, phần tô là phần đạt được; cột phải là điểm nhóm /5 và điểm đóng góp.
+ * Chi tiết từng tiêu chí ở màn "Phân tích điểm".
  */
 export function ScoreBreakdown({ score }: { score: ScoreResult | null }) {
-  // Lời đọc: "Điểm phù hợp" = cộng phần điểm 6 nhóm góp vào; nhóm đạt x/5 thì góp x/5 phần trọng số của nhóm.
   if (!score || !score.groups?.length) return <p className="text-[13px] text-ink-3">Chưa có điểm.</p>;
   const wSum = score.groups.filter((g) => g.score != null).reduce((x, g) => x + g.weight, 0);
   const rows = score.groups.map((g) => {
-    const max = wSum && g.score != null ? (g.weight * 100) / wSum : (g.weight * 100) / Math.max(wSum, 1);
+    const max = (g.weight * 100) / Math.max(wSum, 1);
     return { g, max, got: g.score == null ? null : (g.score / 5) * max, miss: g.parts.filter((p) => p.missing).length };
   });
   const biggest = Math.max(...rows.map((r) => r.max), 1);
-  const got = rows.filter((r) => r.got != null);
+  const official = score.complete !== false && !score.mustFail.length;
   return (
-    <div>
-      <ul className="space-y-2">
-        {rows.map(({ g, max, got: pts, miss }) => (
-          <li key={g.group} className="grid grid-cols-[minmax(0,12rem)_minmax(0,1fr)_8.5rem] items-center gap-3 text-[13px]">
-            <span className="min-w-0"><span className="block truncate">{GROUP_LABEL[g.group]}</span><span className="text-2xs text-ink-3">trọng số {g.weight}%{g.score != null ? ` · ${n1(g.score)}/5` : ''}</span></span>
-            {g.parts.length || pts != null
-              ? <span className="block h-3 rounded-full bg-sunken" style={{ width: `${(max / biggest) * 100}%` }} title={pts == null ? 'Chưa có điểm' : `${n1(g.score!)}/5 → góp ${n1(pts)} / tối đa ${n1(max)} điểm`}>
-                  {pts != null && <span className={`block h-full rounded-full ${g.score! >= 4 ? 'bg-positive' : g.score! >= 3 ? 'bg-accent' : 'bg-critical'}`} style={{ width: `${(pts / max) * 100}%` }} />}
+    <div className="rounded-md border border-line">
+      <div className="grid grid-cols-[minmax(0,12rem)_minmax(0,1fr)_3.5rem_6rem] gap-3 border-b border-line bg-sunken px-3 py-1.5 text-2xs font-medium text-ink-3">
+        <span>Nhóm tiêu chí</span><span /><span className="text-right">Điểm</span><span className="text-right">Đóng góp</span>
+      </div>
+      <ul className="divide-y divide-line">
+        {rows.map(({ g, max, got, miss }) => (
+          <li key={g.group} className="grid grid-cols-[minmax(0,12rem)_minmax(0,1fr)_3.5rem_6rem] items-center gap-3 px-3 py-2 text-[13px]">
+            <span className="min-w-0"><span className="block truncate">{GROUP_LABEL[g.group]}</span><span className="text-2xs text-ink-3">Trọng số {g.weight}%</span></span>
+            {g.parts.length || got != null
+              ? <span className="block h-2 rounded-full bg-sunken" style={{ width: `${(max / biggest) * 100}%` }}>
+                  {got != null && <span className={`block h-full rounded-full ${g.score! >= 4 ? 'bg-positive' : g.score! >= 3 ? 'bg-accent' : 'bg-critical'}`} style={{ width: `${(got / max) * 100}%` }} />}
                 </span>
-              : <span className="text-2xs text-ink-3">{g.note ?? 'Không tính'}</span>}
+              : <span className="text-2xs text-ink-3">Không áp dụng</span>}
+            <span className="text-right tabular-nums">{g.score == null ? <span className="text-ink-3">—</span> : <>{n1(g.score)}<span className="text-2xs text-ink-3">/5</span></>}</span>
             <span className="text-right text-xs tabular-nums">
-              {pts == null
-                ? <span className="text-ink-3">{g.parts.length ? (miss ? `thiếu ${miss} mục` : 'chưa có điểm') : 'không tính'}</span>
-                : <><b className="text-[13px] text-ink">+{n1(pts)}</b><span className="text-ink-3"> / {n1(max)}</span>{miss ? <span className="block text-critical">thiếu {miss} mục</span> : null}</>}
+              {got == null ? <span className="text-ink-3">{miss ? `Thiếu ${miss} tiêu chí` : '—'}</span> : <><b className="text-[13px]">{n1(got)}</b><span className="text-ink-3">/{n1(max)}</span>{miss ? <span className="block text-2xs text-critical">Thiếu {miss} tiêu chí</span> : null}</>}
             </span>
           </li>
         ))}
       </ul>
-      <p className="mt-3 rounded-md bg-sunken px-3 py-2 text-[13px]">
-        <span className="text-ink-3">Điểm phù hợp = </span>{got.map((r) => n1(r.got!)).join(' + ') || '0'} ≈ <b>{score.total == null ? '—' : n1(score.total)}</b><span className="text-ink-3"> / 100</span>
-        {score.complete === false
-          ? <span className="block text-xs text-warning">Điểm sơ bộ: còn thiếu {score.missing?.length ?? 0} mục nên chưa chính thức. Đủ mục thì xếp: từ 80 Nên book · 65–79 Book thử · 50–64 Chỉ gửi mẫu · dưới 50 Không hợp tác.</span>
-          : <span className="block text-xs text-ink-3">Từ 80 Nên book · 65–79 Book thử · 50–64 Chỉ gửi mẫu + hoa hồng · dưới 50 Không hợp tác.</span>}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-sunken px-3 py-2 text-[13px]">
+        <span>{official ? 'Tổng điểm' : 'Điểm sơ bộ'} <b className="ml-1 text-base tabular-nums">{score.total == null ? '—' : n1(score.total)}</b><span className="text-ink-3"> / 100</span></span>
+        <span className="flex flex-wrap items-center gap-2 text-xs">
+          <span className={`pill ${score.tone}`}>{score.tier}</span>
+          {!official && score.missing?.length ? <span className="text-warning">Thiếu {score.missing.length} tiêu chí</span> : null}
+          <span className="text-ink-3">Ngưỡng: 80 Nên book · 65 Book thử · 50 Gửi mẫu</span>
+        </span>
+      </div>
     </div>
   );
 }
