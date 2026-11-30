@@ -4,7 +4,7 @@ import { Prisma, type MatchCandidate } from '@prisma/client';
 import { ActionForm, AutoRefresh, Dialog } from '@/components/ui';
 import { Pager, pageOf } from '@/components/Pager';
 import { db } from '@/lib/db';
-import { fmtDate, fmtNum, fmtShort, fmtVnd, fmtVndShort } from '@/lib/format';
+import { fmtDate, fmtNum, fmtPct, fmtShort, fmtVnd, fmtVndShort } from '@/lib/format';
 import { FEE_DIVISOR } from '@/lib/koc/kocInsights';
 import { aiOn } from '@/lib/matching/ai';
 import type { Finding, ScoreResult } from '@/lib/matching/engine';
@@ -18,16 +18,13 @@ import { warehouseStatus } from '@/lib/warehouse/creatorSync';
 import { can, requireUser } from '@/lib/auth/session';
 import { approve, deleteBrief, pick, restoreCandidate, runNow, toListing, unshortlist } from '../actions';
 import { AiBriefBox, BriefForm } from '../BriefForm';
-import { channelUrl, currentStep, Findings, KocCell, StageChip, Stepper, TierChip, Todo, Total, type CandData } from '../parts';
+import { Audience, channelUrl, CpvTag, currentStep, Findings, GroupStrip, KocCell, StageChip, Stepper, TierChip, Todo, TopCategory, Total, type CandData } from '../parts';
+import { FILTER_KEYS, FilterBar, filterSql, hrefWith, orderSql, type Filters } from './filters';
 import { CandidateDialog, type Mode } from './CandidateDialog';
 import { SelectAll } from '@/components/SelectAll';
 
-type Search = {
-  step?: string; c?: string; m?: string; page?: string; q?: string; src?: string; code?: string; stage?: string; sort?: string; msg?: string; err?: string; edit?: string;
-  /** Lọc nhanh: follower từ–đến, nhóm tuổi follower chính + % tối thiểu, % follower nữ tối thiểu, đủ điểm hay còn thiếu. */
-  fmin?: string; fmax?: string; age?: string; agemin?: string; female?: string; done?: string;
-};
-const QUICK = ['fmin', 'fmax', 'age', 'agemin', 'female', 'done'] as const;
+type Search = Filters & { step?: string; c?: string; m?: string; page?: string; msg?: string; err?: string; edit?: string };
+
 const PER = 50;
 const hhmm = (d: Date) => d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Ho_Chi_Minh' });
 /** Link cũ theo 10 bước (bookmark, listing) → bước mới. */
@@ -55,7 +52,7 @@ export default async function BriefPage({ params, searchParams }: { params: Prom
     ? Object.fromEntries(Object.entries(STEP_PICKED).map(([k, st]) => [k, st.reduce((x, y) => x + (n[y] ?? 0), 0)]))
     : {};
   const page = pageOf(sp.page);
-  const filters = Object.entries({ q: sp.q, src: sp.src, code: sp.code, stage: sp.stage, sort: sp.sort, ...Object.fromEntries(QUICK.map((k) => [k, sp[k]])) }).filter(([, v]) => v) as [string, string][];
+  const filters = FILTER_KEYS.flatMap((k) => (sp[k] ? [[k, sp[k]!] as [string, string]] : []));
   const base = `/matching/${id}?${new URLSearchParams([['step', String(step)], ...(sp.page ? [['page', sp.page]] : []), ...filters])}`;
   const pop = (cid: string, m: Mode) => `${base}&c=${cid}&m=${m}`;
   const listParams = new URLSearchParams([['step', String(step)], ...filters]);
@@ -143,7 +140,7 @@ const RunButton = ({ b, running, small }: { b: Brief; running: boolean; small?: 
 );
 const NotRun = () => <p className="rounded-lg border border-dashed border-line bg-surface px-5 py-10 text-center text-ink-3">Chưa tìm KOC. Kiểm tra yêu cầu ở bước 1 rồi bấm "Tìm KOC" (góc trên bên phải).</p>;
 /** Thanh nút nhỏ trên dòng. */
-const Act = ({ children }: { children: React.ReactNode }) => <div className="flex flex-wrap items-center justify-end gap-1.5 whitespace-nowrap">{children}</div>;
+const Act = ({ children }: { children: React.ReactNode }) => <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">{children}</div>;
 const sm = 'btn h-7 px-2.5 text-xs';
 
 // ---------------------------------------------------------------- Bước 1. Yêu cầu
@@ -180,7 +177,7 @@ async function Inputs({ b, ai, running }: Ctx) {
         <Panel title="Yêu cầu nội dung" action={<Link href={`/matching/${b.id}?step=1&edit=1`} className="btn h-8 px-3 text-xs">Sửa</Link>}>
           <dl>
             <Row k="Tóm tắt" v={nd.summary} />
-            <Row k="Khách hàng" v={[gender, (ageMin || ageMax) && `${ageMin ?? '?'}–${ageMax ?? '?'} tuổi`].filter(Boolean).join(', ')} />
+            <Row k="Khách hàng (TA)" v={[gender, (ageMin || ageMax) && `${ageMin ?? '?'}–${ageMax ?? '?'} tuổi`].filter(Boolean).join(', ')} miss='máy không chấm được "Tệp follower khớp TA", Booker phải chấm tay ở bước 5' />
             <Row k="Tone · thông điệp" v={[nd.tone, nd.usp ?? p?.usp ?? brand?.usp].filter(Boolean).join(' · ')} />
             <Row k="Đối thủ" v={competitors.join(', ')} miss="không cảnh báo được KOC đăng sản phẩm đối thủ" />
             <Row k="Từ bị cấm" v={banned.join(', ')} />
@@ -190,7 +187,7 @@ async function Inputs({ b, ai, running }: Ctx) {
         </Panel>
         <Panel title="Quy tắc lọc của brand" action={brand ? <Link href={`${brandLink}?rules=1`} className="btn h-8 px-3 text-xs">Sửa ở Danh mục</Link> : undefined}>
           <dl>
-            <Row k="Ngành của brand" v={brand?.category ?? b.category} miss="không lọc theo ngành" />
+            <Row k="Ngành của brand" v={brand?.category ?? b.category} miss='không lọc theo ngành, "Niche & ngành" phải chấm tay ở bước 5' />
             <Row k="Follower tối thiểu" v={kls.map((lv) => `${lv}: ${fmtNum(rules.kl[lv]!.followersMin)}`).join(' · ')} miss="không lọc theo follower, không suy được cấp KOC" />
             <Row k="Không book lại trong" v={`${rules.cooldownDays} ngày kể từ lần book trước cho brand này`} />
             <Row k="Bán hàng ngành tối thiểu" v={`${rules.industryGmvMin}% GMV của kênh`} />
@@ -210,36 +207,13 @@ async function Inputs({ b, ai, running }: Ctx) {
 // ---------------------------------------------------------------- Danh sách chung của bước 2–5
 /** Một trang danh sách đầy đủ của đợt (không bỏ KOC nào), xếp theo trạng thái rồi điểm; lọc theo ID kênh, nguồn, trạng thái, lý do loại. */
 async function listPage(b: Brief, sp: Search, page: number, exclude: Stage[] = []) {
-  const conds: Prisma.Sql[] = [Prisma.sql`"briefId" = ${b.id}`];
+  const conds: Prisma.Sql[] = [Prisma.sql`"briefId" = ${b.id}`, ...filterSql(sp)];
   if (exclude.length && !sp.stage) conds.push(Prisma.sql`stage <> all(${exclude})`);
-  const q = sp.q?.trim().replace(/^@/, '').toLowerCase();
-  if (q) conds.push(Prisma.sql`handle like ${`%${q}%`}`);
-  if (sp.src === 'kho') conds.push(Prisma.sql`"kocId" is null`);
-  else if (sp.src === 'danhba') conds.push(Prisma.sql`"kocId" is not null`);
-  if (sp.stage && sp.stage in STAGES) conds.push(Prisma.sql`stage = ${sp.stage}`);
-  // Lọc nhanh theo số liệu đã lưu kèm ứng viên (data.metrics: kho → Lark → Booker nhập). KOC chưa có số không hiện khi lọc theo số đó.
-  const num = (v?: string) => { const n = Number(v); return v && Number.isFinite(n) && n >= 0 ? n : null; };
-  const fol = Prisma.sql`(data->'metrics'->>'followers')::float`;
-  if (num(sp.fmin) != null) conds.push(Prisma.sql`${fol} >= ${num(sp.fmin)}`);
-  if (num(sp.fmax) != null) conds.push(Prisma.sql`${fol} < ${num(sp.fmax)}`);
-  const age = (k: string) => Prisma.sql`coalesce((data->'metrics'->'ages'->>${k})::float, 0)`;
-  const AGE: Record<string, Prisma.Sql> = {
-    '18-24': age('18-24'), '25-34': age('25-34'), '18-34': Prisma.sql`${age('18-24')} + ${age('25-34')}`,
-    '35+': Prisma.sql`${age('35-44')} + ${age('45-54')} + ${age('55+')}`,
-  };
-  if (sp.age && AGE[sp.age]) conds.push(Prisma.sql`data->'metrics'->'ages' is not null and jsonb_typeof(data->'metrics'->'ages') = 'object' and ${AGE[sp.age]} >= ${(num(sp.agemin) ?? 50) / 100}`);
-  if (num(sp.female) != null) conds.push(Prisma.sql`(data->'metrics'->>'female')::float >= ${num(sp.female)! / 100}`);
-  if (sp.done === 'yes') conds.push(Prisma.sql`(score->>'complete')::boolean is true`);
-  else if (sp.done === 'no') conds.push(Prisma.sql`coalesce((score->>'complete')::boolean, false) = false`);
-  if (sp.code) {
-    const code = JSON.stringify([{ code: sp.code }]);
-    conds.push(Prisma.sql`(knockouts @> ${code}::jsonb or (stage = 'OUT' and flags @> ${code}::jsonb) or "rejectCode" = ${sp.code})`);
-  }
   const where = Prisma.join(conds, ' and ');
   const [ids, count] = await Promise.all([
     db.$queryRaw<{ id: string }[]>`
       select id from "MatchCandidate" where ${where}
-      order by ${RANK}, ${sp.sort === 'fit' ? Prisma.sql`(manual->'A3'->>'score')::int desc nulls last,` : Prisma.empty} total desc nulls last, (score->>'total')::float desc nulls last, handle
+      order by ${RANK}, ${orderSql(sp.sort)} total desc nulls last, (score->>'total')::float desc nulls last, handle
       limit ${PER} offset ${(page - 1) * PER}`,
     db.$queryRaw<{ n: number }[]>`select count(*)::int n from "MatchCandidate" where ${where}`,
   ]);
@@ -287,95 +261,19 @@ function Summary({ step, n, label }: { step: number; n: Partial<Record<Stage, nu
   );
 }
 
-function Filters({ sp, step, codes }: { sp: Search; step: number; codes?: { code: string; n: number }[] }) {
-  const sortable = step === 3 || step === 4 || step === 6;
-  return (
-    <form className="flex flex-wrap gap-2">
-      <input type="hidden" name="step" value={step} />
-      <input name="q" defaultValue={sp.q ?? ''} placeholder="Tìm @ID kênh" aria-label="Tìm ID kênh" className="input h-8 w-36 text-[13px]" />
-      <select name="stage" defaultValue={sp.stage ?? ''} aria-label="Trạng thái" className="input h-8 w-40 text-[13px]">
-        <option value="">Mọi trạng thái</option>
-        {STAGE_ORDER.map((st) => <option key={st} value={st}>{STAGES[st]}</option>)}
-      </select>
-      <select name="src" defaultValue={sp.src ?? ''} aria-label="Nguồn" className="input h-8 w-52 text-[13px]">
-        <option value="">Mọi nguồn</option><option value="danhba">Trong Danh bạ (Lark Base)</option><option value="kho">Ngoài Danh bạ (DWH Tech)</option>
-      </select>
-      {codes && codes.length > 0 && (
-        <select name="code" defaultValue={sp.code ?? ''} aria-label="Lý do loại" className="input h-8 w-56 text-[13px]">
-          <option value="">Mọi lý do loại</option>
-          {codes.map((c) => <option key={c.code} value={c.code}>{koLabel(c.code)} ({c.n})</option>)}
-        </select>
-      )}
-      {sortable && (
-        <select name="sort" defaultValue={sp.sort ?? ''} aria-label="Sắp xếp" className="input h-8 w-60 text-[13px]">
-          <option value="">Xếp theo điểm</option><option value="fit">Xếp theo Tone khớp brand</option>
-        </select>
-      )}
-      {QUICK.map((k) => sp[k] && <input key={k} type="hidden" name={k} value={sp[k]} />)}
-      <button className="btn h-8 px-3 text-xs">Lọc</button>
-    </form>
-  );
-}
-
-/** Link giữ nguyên bộ lọc hiện tại, đổi vài tham số (về trang 1). */
-const withSp = (sp: Search, step: number, patch: Partial<Search>) => {
-  const p = new URLSearchParams();
-  const keep = { q: sp.q, src: sp.src, code: sp.code, stage: sp.stage, sort: sp.sort, ...Object.fromEntries(QUICK.map((k) => [k, sp[k]])), ...patch };
-  p.set('step', String(step));
-  for (const [k, v] of Object.entries(keep)) if (v) p.set(k, String(v));
-  return `?${p}`;
-};
-const FOLLOWER: [string, string, string][] = [['', '', 'Mọi mức'], ['', '10000', 'Nano < 10K'], ['10000', '50000', 'Micro 10–50K'], ['50000', '200000', 'Mid 50–200K'], ['200000', '1000000', 'Macro 200K–1M'], ['1000000', '', 'Mega ≥ 1M']];
-const AGES: [string, string][] = [['', 'Mọi độ tuổi'], ['18-24', '18–24'], ['25-34', '25–34'], ['18-34', '18–34'], ['35+', 'Từ 35']];
-function Chip({ href, on, children }: { href: string; on: boolean; children: React.ReactNode }) {
-  return <Link href={href} scroll={false} className={`pill h-7 px-2.5 text-xs ${on ? 'bg-accent text-surface' : 'border border-line bg-surface text-ink-2 hover:border-accent'}`}>{children}</Link>;
-}
-/** Lọc nhanh bằng một cú bấm: khoảng follower, nhóm tuổi follower chính, % nữ, đủ điểm hay còn thiếu; ô tự nhập follower từ–đến. */
-function QuickFilters({ sp, step }: { sp: Search; step: number }) {
-  const any = QUICK.some((k) => sp[k]);
-  const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
-    <div className="flex flex-wrap items-center gap-1.5"><span className="w-28 shrink-0 text-xs text-ink-3">{label}</span>{children}</div>
-  );
-  return (
-    <div className="mb-3 space-y-1.5 rounded-md border border-line bg-canvas px-3 py-2.5">
-      <Row label="Follower">
-        {FOLLOWER.map(([lo, hi, label]) => <Chip key={label} href={withSp(sp, step, { fmin: lo, fmax: hi })} on={(sp.fmin ?? '') === lo && (sp.fmax ?? '') === hi}>{label}</Chip>)}
-        <form className="flex items-center gap-1">
-          {Object.entries({ step: String(step), q: sp.q, src: sp.src, code: sp.code, stage: sp.stage, sort: sp.sort, age: sp.age, agemin: sp.agemin, female: sp.female, done: sp.done }).map(([k, v]) => v && <input key={k} type="hidden" name={k} value={v} />)}
-          <input name="fmin" inputMode="numeric" defaultValue={sp.fmin ?? ''} placeholder="từ" aria-label="Follower từ" className="input h-7 w-24 text-xs" />
-          <span className="text-xs text-ink-3">–</span>
-          <input name="fmax" inputMode="numeric" defaultValue={sp.fmax ?? ''} placeholder="đến" aria-label="Follower đến" className="input h-7 w-24 text-xs" />
-          <button className="btn h-7 px-2 text-xs">Áp dụng</button>
-        </form>
-      </Row>
-      <Row label="Tuổi follower chính">
-        {AGES.map(([v, label]) => <Chip key={label} href={withSp(sp, step, { age: v, agemin: v ? sp.agemin ?? '50' : '' })} on={(sp.age ?? '') === v}>{label}</Chip>)}
-        {sp.age && <><span className="ml-2 text-xs text-ink-3">chiếm ít nhất</span>{['30', '50', '70'].map((x) => <Chip key={x} href={withSp(sp, step, { agemin: x })} on={(sp.agemin ?? '50') === x}>{x}%</Chip>)}</>}
-      </Row>
-      <Row label="Follower nữ">
-        {[['', 'Mọi tỉ lệ'], ['50', 'Từ 50%'], ['70', 'Từ 70%'], ['85', 'Từ 85%']].map(([v, label]) => <Chip key={label} href={withSp(sp, step, { female: v })} on={(sp.female ?? '') === v}>{label}</Chip>)}
-      </Row>
-      <Row label="Điểm">
-        {[['', 'Tất cả'], ['yes', 'Đủ điểm'], ['no', 'Còn thiếu mục']].map(([v, label]) => <Chip key={label} href={withSp(sp, step, { done: v })} on={(sp.done ?? '') === v}>{label}</Chip>)}
-        {any && <Link href={withSp(sp, step, Object.fromEntries(QUICK.map((k) => [k, ''])))} scroll={false} className="ml-auto link text-xs">Bỏ lọc nhanh</Link>}
-      </Row>
-      {(sp.age || sp.female) && <p className="text-2xs text-ink-3">Lọc theo tuổi / % nữ chỉ hiện KOC đã có số chân dung follower (từ DWH, Lark hoặc Booker nhập).</p>}
-    </div>
-  );
-}
-
 const Empty = ({ cols }: { cols: number }) => <tr><td colSpan={cols} className="py-10 text-center text-ink-3">Không có KOC nào.</td></tr>;
 const ListCtx = ({ b, step, sp }: { b: Brief; step: number; sp: Search }) => (
   <><input type="hidden" name="briefId" value={b.id} /><input type="hidden" name="step" value={step} /><input type="hidden" name="page" value={sp.page ?? ''} /></>
 );
 /** Ô số liệu gọn: follower · view · GMV 30 ngày. */
-function Nums({ d }: { d: CandData }) {
+function Nums({ d, audience }: { d: CandData; audience?: boolean }) {
   const m = d.metrics;
-  if (!m) return <span className="text-xs text-ink-3">Kho chưa có số liệu</span>;
+  if (!m) return <span className="text-xs text-ink-3">Chưa có số liệu</span>;
   return (
-    <div className="text-xs tabular-nums">
-      <div>{fmtShort(m.followers)} follower · {fmtShort(m.medianViews)} view</div>
-      <div className="text-ink-3">GMV {fmtShort(m.gmv)}{d.price ? ` · giá ~${fmtShort(d.price)}` : ''}</div>
+    <div className="space-y-0.5 text-xs whitespace-nowrap tabular-nums">
+      <div><b className="font-medium">{fmtShort(m.followers)}</b> follower · <b className="font-medium">{fmtShort(m.medianViews)}</b> view</div>
+      <div className="text-ink-2">GMV {m.gmv ? fmtShort(m.gmv) : '—'}{d.price ? <span className="text-ink-3"> · giá ~{fmtShort(d.price)}</span> : null}</div>
+      {audience && <div><Audience m={m} /></div>}
     </div>
   );
 }
@@ -415,56 +313,79 @@ const Source = ({ c }: { c: MatchCandidate }) => c.kocId
   : <span className="pill bg-sunken text-ink-2" title="KOC ngoài Danh bạ, lấy từ DWH của Tech">Ngoài Danh bạ · DWH Tech</span>;
 
 // ---------------------------------------------------------------- Bước 2. Tìm & Lọc KOC
+/**
+ * Màn sàng lọc tập KOC hệ thống tìm được: phễu (tìm được → không khớp / bị loại theo lý do → đang xét), KOC đang xét theo cấp
+ * so với số cần book, rồi bảng số liệu từng cột để lọc thô bằng bộ lọc. Không chọn KOC ở đây (chọn ở bước 3).
+ */
 async function FindFilter({ b, me, n, page, pop, listParams, sp }: Ctx) {
   if (!b.ranAt) return <><Todo briefId={b.id} step={2} /><NotRun /></>;
-  const [{ rows, total }, byCode, src] = await Promise.all([
+  const [{ rows, total }, byCode, src, fill] = await Promise.all([
     listPage(b, sp, page), reasons(b.id),
     db.$queryRaw<{ ours: number; dwh: number }[]>`select count(*) filter (where "kocId" is not null)::int ours, count(*) filter (where "kocId" is null)::int dwh from "MatchCandidate" where "briefId" = ${b.id}`,
+    slotFill(b, ['POOL', 'SHORTLIST', 'CONFIRMED', 'APPROVED']),
   ]);
   const canKeep = canKeepFor(b, me);
+  const all = allCount(n);
+  const out = n.OUT ?? 0, ko = (n.KO ?? 0) + (n.REJECTED ?? 0), keep = pickedCount(2, n);
+  const Box = ({ label, value, note, tone }: { label: string; value: number; note?: string; tone?: string }) => (
+    <div className={`rounded-md border px-3 py-2 ${tone ?? 'border-line bg-surface'}`}><div className="text-xs text-ink-3">{label}</div><div className="text-lg font-semibold tabular-nums">{fmtNum(value)}</div>{note && <div className="text-2xs text-ink-3">{note}</div>}</div>
+  );
   return (
     <>
       <Todo briefId={b.id} step={2} />
-      <Panel title="KOC hệ thống tìm và lọc" action={<Filters sp={sp} step={2} codes={byCode} />}>
-        <QuickFilters sp={sp} step={2} />
-        <Summary step={2} n={n} label="KOC còn lại sau khi lọc" />
-        <p className="mb-2 text-xs text-ink-3">
-          Nguồn KOC: <b>Trong Danh bạ</b> là KOC lấy từ Lark Base ({fmtNum(src[0]?.ours ?? 0)}); <b>Ngoài Danh bạ</b> là KOC lấy từ DWH của Tech ({fmtNum(src[0]?.dwh ?? 0)}).
-          Thiếu số liệu thì hệ thống không loại, chỉ ghi chú. {canKeep ? 'KOC bị loại sai: bấm "Giữ lại".' : 'KOC bị loại sai: nhờ Lead bấm "Giữ lại".'}
-        </p>
+      <Panel title="Tập KOC của đợt">
+        <div className="grid items-stretch gap-2 sm:grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr]">
+          <Box label="Hệ thống tìm được" value={all} note={`${fmtNum(src[0]?.ours ?? 0)} trong Danh bạ · ${fmtNum(src[0]?.dwh ?? 0)} ngoài Danh bạ`} />
+          <span className="hidden self-center text-ink-3 sm:block">→</span>
+          <Box label="Không khớp ngành / cấp KOC" value={out} note="Bán ít hàng ngành của brand, hoặc cấp không cần book" />
+          <span className="hidden self-center text-ink-3 sm:block">→</span>
+          <Box label="Bị loại" value={ko} note="Theo quy tắc brand hoặc Booker loại" tone="border-critical/30 bg-critical-soft/30" />
+          <span className="hidden self-center text-ink-3 sm:block">→</span>
+          <Box label="Còn lại, đi tiếp bước 3" value={keep} tone="border-positive/40 bg-positive-soft/40" />
+        </div>
         {byCode.length > 0 && (
-          <div className="mb-3 flex flex-wrap gap-1.5">
-            {byCode.map((c) => <Link key={c.code} href={`?step=2&code=${c.code}`} className={`pill ${sp.code === c.code ? 'bg-accent text-surface' : 'bg-critical-soft text-critical'}`} title={KO[c.code as keyof typeof KO]?.rule}>{koLabel(c.code)}: {fmtNum(c.n)}</Link>)}
-            {sp.code && <Link href="?step=2" className="pill bg-sunken text-ink-2">Bỏ lọc</Link>}
+          <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-ink-3">Lý do bị loại (bấm để xem):</span>
+            {byCode.map((c) => <Link key={c.code} href={hrefWith(sp, 2, { code: sp.code === c.code ? '' : c.code, stage: '' })} scroll={false} className={`pill ${sp.code === c.code ? 'bg-accent text-surface' : 'bg-critical-soft text-critical'}`} title={KO[c.code as keyof typeof KO]?.rule}>{koLabel(c.code)}: {fmtNum(c.n)}</Link>)}
           </div>
         )}
+        {fill.slots.length > 0 && <div className="mt-2 flex flex-wrap items-center gap-2 text-xs"><span className="text-ink-3">KOC còn lại theo cấp / số cần book:</span><Slots fill={fill} label="đang có" /></div>}
+        <p className="mt-2 text-xs text-ink-3">Thiếu số liệu thì hệ thống không loại, chỉ ghi chú. {canKeep ? 'KOC bị loại sai: bấm "Giữ lại".' : 'KOC bị loại sai: nhờ Lead bấm "Giữ lại".'}</p>
+      </Panel>
+      <Panel title={<>Sàng lọc theo số liệu <span className="text-[13px] font-normal text-ink-3">· {fmtNum(total)} KOC khớp bộ lọc</span></>}>
+        <FilterBar briefId={b.id} f={sp} step={2} open />
         <form action={restoreCandidate}>
           <input type="hidden" name="step" value={2} /><input type="hidden" name="page" value={sp.page ?? ''} />
           <div className="overflow-x-auto">
             <table className="tbl">
-              <thead><tr><th>KOC</th><th>Nguồn</th><th>Số liệu 30 ngày</th><th className="text-center">Điểm</th><th>Trạng thái · lý do</th><th /></tr></thead>
+              <thead><tr><th>KOC</th><th className="text-right">Follower</th><th className="text-right">View TB</th><th className="text-right">Tương tác</th><th className="text-right">GMV 30 ngày</th><th>Tệp follower</th><th>Ngành bán chính</th><th className="text-center">Điểm sơ bộ</th><th>Trạng thái</th><th /></tr></thead>
               <tbody>
-                {rowsWithDivider(rows, 2, 6, (c, dim) => {
+                {rowsWithDivider(rows, 2, 10, (c, dim) => {
                   const { d, s, flags } = sd(c);
+                  const m = d.metrics;
                   const st = c.stage as Stage;
                   return (
                     <tr key={c.id} className={`align-top ${dim}`}>
                       <td><KocCell href={pop(c.id, 'detail')} handle={c.handle} platform={c.platform} d={d} kocId={c.kocId} /></td>
-                      <td><Source c={c} /></td>
-                      <td><Nums d={d} /></td>
+                      <td className="text-right tabular-nums">{fmtShort(m?.followers)}</td>
+                      <td className="text-right tabular-nums">{fmtShort(m?.medianViews)}</td>
+                      <td className="text-right tabular-nums">{m?.er == null ? '—' : fmtPct(m.er)}</td>
+                      <td className="text-right tabular-nums">{m?.gmv ? fmtShort(m.gmv) : '—'}</td>
+                      <td><Audience m={m} /></td>
+                      <td className="max-w-40"><TopCategory m={m} /></td>
                       <td className="text-center"><Total score={s} /></td>
-                      <td className="max-w-80"><StageChip stage={st} />{c.exception && <div className="text-xs text-warning">Được giữ lại: {c.exception}</div>}<div className="mt-0.5">{['KO', 'OUT', 'REJECTED'].includes(st) ? <Why c={c} /> : <Findings list={flags.filter((f) => f.code !== 'POOL').slice(0, 2)} hideInternal />}</div></td>
+                      <td className="max-w-64"><StageChip stage={st} />{c.exception && <div className="text-xs text-warning">Được giữ lại: {c.exception}</div>}<div className="mt-0.5">{['KO', 'OUT', 'REJECTED'].includes(st) ? <Why c={c} /> : <Findings list={flags.filter((f) => f.code !== 'POOL').slice(0, 1)} hideInternal />}</div></td>
                       <td>
                         <Act>
                           {(st === 'KO' || st === 'OUT') && canKeep && <Link href={pop(c.id, 'keep')} scroll={false} className={sm}>Giữ lại</Link>}
                           {st === 'REJECTED' && <button name="one" value={c.id} className={sm}>Khôi phục</button>}
-                          <Link href={pop(c.id, 'detail')} scroll={false} className="link text-xs">Xem chi tiết</Link>
+                          <Link href={pop(c.id, 'detail')} scroll={false} className="link text-xs">Chi tiết</Link>
                         </Act>
                       </td>
                     </tr>
                   );
                 })}
-                {!rows.length && <Empty cols={6} />}
+                {!rows.length && <Empty cols={10} />}
               </tbody>
             </table>
           </div>
@@ -518,7 +439,7 @@ async function ContentCheck({ b, n, page, pop, listParams, sp }: Ctx) {
           <SubStep i={1} title="Mở kênh, xem video gần đây">
             <p className="text-ink-2">Bảng dưới xếp KOC điểm cao lên đầu. Bấm <b>Mở kênh ↗</b> ở từng KOC và để ý:</p>
             <ul className="flex flex-wrap gap-1">{codes.map((c) => <li key={c} className="pill bg-warning-soft text-warning" title={KO[c].rule}>{KO[c].label}</li>)}</ul>
-            <p className="text-xs text-ink-3">Cột &quot;Hệ thống gợi ý&quot; ghi sẵn dấu hiệu hệ thống thấy được.</p>
+            <p className="text-xs text-ink-3">Cột &quot;Cảnh báo&quot; ghi sẵn dấu hiệu hệ thống thấy trong caption video (từ cấm, nhắc đối thủ).</p>
           </SubStep>
           <SubStep i={2} title="Chọn hoặc Loại">
             <ul className="space-y-1 text-ink-2">
@@ -529,8 +450,8 @@ async function ContentCheck({ b, n, page, pop, listParams, sp }: Ctx) {
           </SubStep>
         </ol>
       </section>
-      <Panel title={<>Danh sách KOC <span className="text-[13px] font-normal text-ink-3">· {fmtNum(pool)} đang xét, xếp theo {sp.sort === 'fit' ? 'Tone' : 'điểm'}</span></>} action={<Filters sp={sp} step={3} />}>
-        <QuickFilters sp={sp} step={3} />
+      <Panel title={<>Danh sách KOC <span className="text-[13px] font-normal text-ink-3">· {fmtNum(pool)} đang xét · {fmtNum(total)} khớp bộ lọc</span></>}>
+        <FilterBar briefId={b.id} f={sp} step={3} />
         <form action={pick}>
           <ListCtx b={b} step={3} sp={sp} />
           {picked.length > 0 && (
@@ -549,7 +470,7 @@ async function ContentCheck({ b, n, page, pop, listParams, sp }: Ctx) {
           {pool > 0 && <div className="mb-2 flex flex-wrap items-center justify-end gap-2"><span className="text-xs text-ink-3">Lọc nhanh ở trên, tick ô đầu bảng để chọn cả trang, rồi:</span><button className="btn btn-primary h-8 px-3 text-xs">Chọn KOC đã tick</button></div>}
           <div className="overflow-x-auto">
             <table className="tbl">
-              <thead><tr><th className="w-8">{pool > 0 && <SelectAll />}</th><th>KOC</th><th>Số liệu</th><th>Video nổi bật</th><th className="text-center">Điểm</th><th>Hệ thống gợi ý</th><th /></tr></thead>
+              <thead><tr><th className="w-8">{pool > 0 && <SelectAll />}</th><th>KOC</th><th>Số liệu kênh · tệp follower</th><th>Video nổi bật (xem kênh)</th><th>Cảnh báo</th><th>Điểm sơ bộ · theo nhóm</th><th /></tr></thead>
               <tbody>
                 {rowsWithDivider(rows, 3, 7, (c, dim) => {
                   const { d, s, flags } = sd(c);
@@ -559,13 +480,13 @@ async function ContentCheck({ b, n, page, pop, listParams, sp }: Ctx) {
                     <tr key={c.id} className={`align-top ${dim}`}>
                       <td>{st === 'POOL' && <input type="checkbox" name="cid" value={c.id} aria-label={`Tick @${c.handle}`} />}</td>
                       <td><KocCell href={pop(c.id, 'detail')} handle={c.handle} platform={c.platform} d={d} kocId={c.kocId} /><ChannelLink c={c} /></td>
-                      <td><Nums d={d} /></td>
-                      <td className="max-w-64 text-xs">
+                      <td><Nums d={d} audience /></td>
+                      <td className="max-w-56 text-xs">
                         {(videos.get(`${c.platform}|${c.handle}`) ?? []).slice(0, 2).map((v, i) => <div key={i} className="truncate">{v.url ? <a href={v.url} target="_blank" rel="noreferrer" className="link">{v.title || 'Video'}</a> : v.title}</div>)}
                         {!videos.get(`${c.platform}|${c.handle}`)?.length && <span className="text-ink-3">—</span>}
                       </td>
-                      <td className="text-center"><Total score={s} />{s?.complete !== false && <div className="mt-0.5"><TierChip score={s} /></div>}</td>
-                      <td className="max-w-64">{['KO', 'OUT', 'REJECTED'].includes(st) ? <Why c={c} /> : <Findings list={hints} empty="Không thấy gì bất thường" />}</td>
+                      <td className="max-w-56">{['KO', 'OUT', 'REJECTED'].includes(st) ? <Why c={c} /> : <Findings list={hints} empty="—" />}</td>
+                      <td><div className="flex items-end gap-3"><Total score={s} /><GroupStrip score={s} /></div></td>
                       <td>
                         <Act>
                           {st === 'POOL' && <>
@@ -593,46 +514,87 @@ async function ContentCheck({ b, n, page, pop, listParams, sp }: Ctx) {
 }
 
 // ---------------------------------------------------------------- Bước 4. Hỏi giá KOC
+/** Một ô cam kết: có ✓ / không ✗ / chưa hỏi ?. */
+const Commit = ({ label, v, need }: { label: string; v: boolean | undefined; need?: boolean }) => (
+  <span className={`pill ${v === true ? 'bg-positive-soft text-positive' : v === false ? 'bg-critical-soft text-critical' : need ? 'bg-warning-soft text-warning' : 'bg-sunken text-ink-3'}`} title={v === undefined ? 'Chưa hỏi' : v ? 'Có' : 'Không'}>
+    {v === true ? '✓' : v === false ? '✗' : '?'} {label}
+  </span>
+);
+/**
+ * Màn liên hệ và ghi giá: tiến độ (đã có giá / đang hỏi), tổng giá so với ngân sách, rồi từng KOC: liên hệ, giá gợi ý từ lịch sử,
+ * giá KOC báo, chi phí / view so với mức chuẩn (rẻ / ngang / đắt), cam kết. Có giá + cam kết thì KOC tự sang "Đã báo giá".
+ */
 async function Quote({ b, n, page, pop, listParams, sp }: Ctx) {
   if (!b.ranAt) return <><Todo briefId={b.id} step={4} /><NotRun /></>;
-  const { rows, total } = await listPage(b, sp, page);
-  const yn = (v: boolean | undefined) => (v === undefined ? <span className="text-ink-3">chưa hỏi</span> : v ? 'Có' : <span className="text-critical">Không</span>);
+  const [{ rows, total }, asked] = await Promise.all([
+    listPage(b, sp, page),
+    db.matchCandidate.findMany({ where: { briefId: b.id, stage: { in: ['SHORTLIST', 'CONFIRMED', 'APPROVED'] } }, select: { stage: true, declare: true } }),
+  ]);
+  const kocIds = rows.map((c) => c.kocId).filter((x): x is string => !!x);
+  const contacts = new Map((kocIds.length ? await db.koc.findMany({ where: { id: { in: kocIds } }, select: { id: true, phone: true, zalo: true, email: true, pic: { select: { name: true } } } }) : []).map((k) => [k.id, k]));
+  const quotes = asked.map((c) => ((c.declare ?? {}) as Declare).quote ?? 0);
+  const quoted = quotes.filter(Boolean).length;
+  const sum = quotes.reduce((x, y) => x + y, 0);
+  const over = b.feeCap ? quotes.filter((q) => q > b.feeCap!).length : 0;
   return (
     <>
       <Todo briefId={b.id} step={4} />
-      <Panel title="Hỏi giá KOC" action={<Filters sp={sp} step={4} />}>
-        <Summary step={4} n={n} label="KOC đã báo giá" />
-        <p className="mb-3 text-xs text-ink-3">Bấm <b>Nhập giá</b> để ghi giá KOC báo và cam kết. Có giá và cam kết không đăng đối thủ{b.gmvMax ? ', cho chạy ads' : ''} thì KOC tự chuyển "Đã báo giá".</p>
+      <section className="mb-4 grid gap-2 sm:grid-cols-3">
+        <div className="rounded-lg border border-line bg-surface px-4 py-3">
+          <div className="text-xs text-ink-3">Đã có giá</div>
+          <div className="text-lg font-semibold tabular-nums">{quoted} / {asked.length} KOC</div>
+          <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-sunken"><div className="h-full rounded-full bg-accent" style={{ width: `${asked.length ? (quoted / asked.length) * 100 : 0}%` }} /></div>
+        </div>
+        <div className="rounded-lg border border-line bg-surface px-4 py-3">
+          <div className="text-xs text-ink-3">Tổng giá KOC đã báo / ngân sách</div>
+          <div className={`text-lg font-semibold tabular-nums ${b.budget && sum > b.budget ? 'text-critical' : ''}`}>{fmtVndShort(sum)} / {b.budget ? fmtVndShort(b.budget) : '—'}</div>
+          <div className="text-2xs text-ink-3">Gồm thuế TNCN ~{fmtVndShort(sum / FEE_DIVISOR)}</div>
+        </div>
+        <div className="rounded-lg border border-line bg-surface px-4 py-3">
+          <div className="text-xs text-ink-3">Vượt phí tối đa mỗi KOC{b.feeCap ? ` (${fmtVndShort(b.feeCap)})` : ''}</div>
+          <div className={`text-lg font-semibold tabular-nums ${over ? 'text-critical' : ''}`}>{b.feeCap ? `${over} KOC` : 'Chưa đặt phí tối đa'}</div>
+        </div>
+      </section>
+      <Panel title={<>Hỏi giá KOC <span className="text-[13px] font-normal text-ink-3">· {fmtNum(n.SHORTLIST ?? 0)} đang hỏi · {fmtNum(n.CONFIRMED ?? 0)} đã báo giá</span></>}>
+        <p className="mb-2 text-xs text-ink-3">Liên hệ KOC, bấm <b>Nhập giá</b> để ghi giá và cam kết (có sẵn lịch sử giá của KOC). Có giá + cam kết không đăng đối thủ{b.gmvMax ? ' + cho chạy ads' : ''} thì KOC tự sang &quot;Đã báo giá&quot;. <b>Chi phí / view</b> so giá với view trung bình của KOC và mức chuẩn cùng cấp.</p>
+        <FilterBar briefId={b.id} f={sp} step={4} />
         <form action={unshortlist}>
           <input type="hidden" name="step" value={4} /><input type="hidden" name="page" value={sp.page ?? ''} />
           <div className="overflow-x-auto">
             <table className="tbl">
-              <thead><tr><th>KOC</th><th className="text-right">Giá tham khảo</th><th className="text-right">Giá KOC báo</th><th>Cam kết</th><th className="text-center">Điểm</th><th /></tr></thead>
+              <thead><tr><th>KOC · liên hệ</th><th className="text-right">Giá gợi ý</th><th className="text-right">Giá KOC báo</th><th>Chi phí / view</th><th>Cam kết</th><th className="text-center">Điểm</th><th /></tr></thead>
               <tbody>
-                {rowsWithDivider(rows, 4, 6, (c, dim) => {
+                {rowsWithDivider(rows, 4, 7, (c, dim) => {
                   const { d, s } = sd(c);
                   const dc = (c.declare ?? {}) as Declare;
                   const st = c.stage as Stage;
-                  const on = st === 'SHORTLIST' || st === 'CONFIRMED';
+                  const on = st === 'SHORTLIST' || st === 'CONFIRMED' || st === 'APPROVED';
+                  const k = c.kocId ? contacts.get(c.kocId) : null;
+                  const phone = k?.zalo ?? k?.phone;
                   return (
                     <tr key={c.id} className={`align-top ${dim}`}>
-                      <td><KocCell href={pop(c.id, 'detail')} handle={c.handle} platform={c.platform} d={d} kocId={c.kocId} /><div className="mt-0.5"><StageChip stage={st} /></div></td>
-                      <td className="text-right text-xs tabular-nums">{d.priceSource === 'Giá KOC báo' ? '—' : fmtShort(d.price)}{d.priceSource && d.priceSource !== 'Giá KOC báo' && <div className="text-ink-3">{d.priceSource}</div>}</td>
-                      <td className="text-right tabular-nums">{dc.quote ? fmtVnd(dc.quote) : <span className="text-ink-3">—</span>}{b.feeCap && dc.quote && dc.quote > b.feeCap ? <div className="text-xs text-critical">Vượt phí tối đa</div> : null}</td>
-                      <td className="text-xs">{on || st === 'APPROVED' ? <><div>Không đăng đối thủ: {yn(dc.noCompetitor)}</div><div>Cho chạy ads: {yn(dc.adsCode)}</div></> : null}</td>
+                      <td>
+                        <KocCell href={pop(c.id, 'detail')} handle={c.handle} platform={c.platform} d={d} kocId={c.kocId} />
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs"><StageChip stage={st} />
+                          {on && (k ? <span className="text-ink-2">{phone ? `Zalo ${phone}` : k.email ?? <span className="text-ink-3">Chưa có liên hệ</span>}{k.pic?.name ? <span className="text-ink-3"> · {k.pic.name}</span> : null} · <Link href={`/contacts/${c.kocId}`} target="_blank" className="link">Hồ sơ ↗</Link></span> : <span className="text-ink-3">Ngoài Danh bạ: liên hệ qua kênh</span>)}
+                        </div>
+                      </td>
+                      <td className="text-right text-xs whitespace-nowrap tabular-nums">{d.priceSource && d.priceSource !== 'Giá KOC báo' ? <>{fmtVnd(d.price)}<div className="text-ink-3">{d.priceSource}</div></> : <span className="text-ink-3">—</span>}</td>
+                      <td className="text-right whitespace-nowrap tabular-nums">{dc.quote ? <b>{fmtVnd(dc.quote)}</b> : <span className="text-ink-3">—</span>}{b.feeCap && dc.quote && dc.quote > b.feeCap ? <div className="text-xs text-critical">Vượt phí tối đa</div> : null}</td>
+                      <td>{dc.quote ? <CpvTag score={s} price={dc.quote} views={d.metrics?.medianViews} /> : <span className="text-xs text-ink-3">Chờ giá</span>}</td>
+                      <td>{on ? <div className="flex flex-wrap gap-1"><Commit label="Không đăng đối thủ" v={dc.noCompetitor} need /><Commit label="Ads code" v={dc.adsCode} need={b.gmvMax} />{b.expertClaim && <Commit label="Chứng chỉ" v={dc.certificate ? true : dc.declared ? false : undefined} need />}</div> : null}</td>
                       <td className="text-center"><Total score={s} /></td>
                       <td>
                         <Act>
-                          {on && c.kocId && <Link href={`/contacts/${c.kocId}`} target="_blank" className="link text-xs">Liên hệ ↗</Link>}
-                          {on && <Link href={pop(c.id, 'price')} scroll={false} className={`${sm} ${dc.quote ? '' : 'btn-primary'}`}>{dc.quote ? 'Sửa giá' : 'Nhập giá'}</Link>}
+                          {(st === 'SHORTLIST' || st === 'CONFIRMED') && <Link href={pop(c.id, 'price')} scroll={false} className={`${sm} ${dc.quote ? '' : 'btn-primary'}`}>{dc.quote ? 'Sửa giá' : 'Nhập giá'}</Link>}
                           {st === 'SHORTLIST' && <button name="one" value={c.id} className="link text-xs">Bỏ chọn</button>}
-                          {!on && <Link href={pop(c.id, 'detail')} scroll={false} className="link text-xs">Xem chi tiết</Link>}
+                          {!on && <Link href={pop(c.id, 'detail')} scroll={false} className="link text-xs">Chi tiết</Link>}
                         </Act>
                       </td>
                     </tr>
                   );
                 })}
-                {!rows.length && <Empty cols={6} />}
+                {!rows.length && <Empty cols={7} />}
               </tbody>
             </table>
           </div>
@@ -663,23 +625,30 @@ function MissingCell({ s }: { s: ScoreResult | null }) {
     </div>
   );
 }
+/**
+ * Màn hoàn tất điểm: tiến độ đủ điểm, việc còn lại (nhập số liệu / chấm mắt) và dải điểm nhóm để so KOC.
+ * KOC còn thiếu lên trước (việc cần làm), KOC đủ điểm xếp theo điểm chính thức.
+ */
 async function Scoring({ b, pop }: Ctx) {
   if (!b.ranAt) return <><Todo briefId={b.id} step={5} /><NotRun /></>;
   const rows = await db.matchCandidate.findMany({ where: { briefId: b.id, stage: { in: ['SHORTLIST', 'CONFIRMED', 'APPROVED'] } }, orderBy: [{ total: { sort: 'desc', nulls: 'last' } }], take: 500 });
   const full = rows.filter((c) => !missingOf(sd(c).s).length);
   const partial = rows.filter((c) => missingOf(sd(c).s).length);
-  const head = <tr><th>KOC</th><th className="text-center">Điểm</th><th>Đánh giá</th><th>Tone khớp brand</th><th>Còn thiếu</th><th /></tr>;
+  const needData = partial.filter((c) => missingOf(sd(c).s).some((x) => x.data)).length;
+  const needEye = partial.filter((c) => missingOf(sd(c).s).some((x) => !x.data)).length;
+  const head = <tr><th>KOC</th><th>Điểm phù hợp</th><th>Theo nhóm</th><th>Kết luận</th><th>Tone khớp brand</th><th>Việc còn lại</th><th /></tr>;
   const row = (c: MatchCandidate) => {
     const { d, s } = sd(c);
-    const n = missingOf(s).length;
+    const left = missingOf(s).length;
     return (
       <tr key={c.id} className="align-top">
         <td><KocCell href={pop(c.id, 'detail')} handle={c.handle} platform={c.platform} d={d} kocId={c.kocId} /><div className="mt-0.5"><StageChip stage={c.stage} /></div></td>
-        <td className="text-center"><Total score={s} /></td>
-        <td><TierChip score={s} /></td>
+        <td><Total score={s} /></td>
+        <td><GroupStrip score={s} /></td>
+        <td>{left ? <span className="text-xs text-ink-3">Có khi đủ mục</span> : <TierChip score={s} />}</td>
         <td><ToneCell manual={c.manual} /></td>
         <td><MissingCell s={s} /></td>
-        <td><Act><Link href={pop(c.id, 'score')} scroll={false} className={`${sm} ${n ? 'btn-primary' : ''}`}>{n ? `Chấm điểm (${n} mục)` : 'Xem điểm'}</Link></Act></td>
+        <td><Act><Link href={pop(c.id, 'score')} scroll={false} className={`${sm} ${left ? 'btn-primary' : ''}`}>{left ? `Chấm điểm (${left} mục)` : 'Xem điểm'}</Link></Act></td>
       </tr>
     );
   };
@@ -688,12 +657,21 @@ async function Scoring({ b, pop }: Ctx) {
       <Todo briefId={b.id} step={5} />
       {!rows.length && <p className="rounded-lg border border-dashed border-line bg-surface px-5 py-10 text-center text-ink-3">Chưa có KOC nào được chọn. Chọn KOC ở bước 3 trước.</p>}
       {rows.length > 0 && <>
-        <Panel title={<>Còn thiếu mục <span className="text-[13px] font-normal text-ink-3">· chưa có điểm chính thức · {partial.length} KOC</span></>}>
-          <p className="mb-2 text-xs text-ink-3">Bấm <b>Chấm điểm</b>: nhập số liệu còn thiếu (tìm trên TikTok Shop Affiliate, kênh KOC hoặc hỏi KOC; lưu vào hồ sơ KOC, lần sau tự hiện) và chấm 1–5 các mục xem bằng mắt. Không có điểm tạm tính: đủ mục mới có điểm chính thức và Lead mới duyệt được. <Link href="/scoring" className="link">Cơ chế tính điểm ↗</Link></p>
-          <div className="overflow-x-auto"><table className="tbl"><thead>{head}</thead><tbody>{partial.map(row)}{!partial.length && <Empty cols={6} />}</tbody></table></div>
+        <section className="mb-4 grid gap-2 sm:grid-cols-4">
+          <div className="rounded-lg border border-line bg-surface px-4 py-3 sm:col-span-2">
+            <div className="flex items-baseline justify-between"><span className="text-xs text-ink-3">Đủ điểm chính thức</span><span className="text-lg font-semibold tabular-nums">{full.length} / {rows.length} KOC</span></div>
+            <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-sunken"><div className="h-full rounded-full bg-positive" style={{ width: `${(full.length / rows.length) * 100}%` }} /></div>
+            <p className="mt-1.5 text-2xs text-ink-3">Điểm phù hợp chính thức khi đủ mọi mục; Lead chỉ duyệt KOC đủ điểm. <Link href="/scoring" className="link">Cơ chế tính điểm ↗</Link></p>
+          </div>
+          <div className="rounded-lg border border-critical/30 bg-critical-soft/30 px-4 py-3"><div className="text-xs text-ink-3">Cần nhập số liệu</div><div className="text-lg font-semibold tabular-nums">{needData} KOC</div><div className="text-2xs text-ink-3">Tìm trên TikTok Shop Affiliate, kênh KOC, hỏi KOC</div></div>
+          <div className="rounded-lg border border-warning/30 bg-warning-soft/40 px-4 py-3"><div className="text-xs text-ink-3">Cần chấm bằng mắt</div><div className="text-lg font-semibold tabular-nums">{needEye} KOC</div><div className="text-2xs text-ink-3">Tone, độ ổn định view, hook, demo, hình & tiếng</div></div>
+        </section>
+        <Panel title={<>Còn thiếu mục <span className="text-[13px] font-normal text-ink-3">· {partial.length} KOC · bấm &quot;Chấm điểm&quot; để làm</span></>}>
+          <p className="mb-2 text-xs text-ink-3">Dải <b>Theo nhóm</b>: mỗi cột là một nhóm điểm (Brand · Tệp · Xem · Bán · Video · Giá), cao theo điểm 1–5; xám là chưa có, chấm đỏ là nhóm còn thiếu mục.</p>
+          <div className="overflow-x-auto"><table className="tbl"><thead>{head}</thead><tbody>{partial.map(row)}{!partial.length && <Empty cols={7} />}</tbody></table></div>
         </Panel>
-        <Panel title={<>Đủ điểm <span className="text-[13px] font-normal text-ink-3">· điểm chính thức · {full.length} KOC</span></>}>
-          <div className="overflow-x-auto"><table className="tbl"><thead>{head}</thead><tbody>{full.map(row)}{!full.length && <Empty cols={6} />}</tbody></table></div>
+        <Panel title={<>Đủ điểm <span className="text-[13px] font-normal text-ink-3">· {full.length} KOC · xếp theo điểm chính thức</span></>}>
+          <div className="overflow-x-auto"><table className="tbl"><thead>{head}</thead><tbody>{full.map(row)}{!full.length && <Empty cols={7} />}</tbody></table></div>
         </Panel>
       </>}
     </>
@@ -750,7 +728,9 @@ async function Approve({ b, me, n, page, pop, listParams, sp }: Ctx) {
           <div><dt className="text-xs text-ink-3">KOC báo giá vượt phí tối đa</dt><dd className={`font-semibold ${over ? 'text-critical' : ''}`}>{b.feeCap ? over : '—'}</dd></div>
         </dl>
       </Panel>
-      <Panel title={<>Lead B2C duyệt KOC <span className="text-[13px] font-normal text-ink-3">· {waiting} chờ duyệt · {approvedN} đã duyệt</span></>} action={<Filters sp={sp} step={6} />}>
+      <Panel title={<>Lead B2C duyệt KOC <span className="text-[13px] font-normal text-ink-3">· {waiting} chờ duyệt · {approvedN} đã duyệt</span></>}>
+        <p className="mb-2 text-xs text-ink-3">So KOC bằng <b>điểm phù hợp</b> (chính thức khi đủ mục), dải điểm theo nhóm, giá và chi phí / view so với mức chuẩn, GMV dự kiến. Chỉ duyệt được KOC đủ điểm.</p>
+        <FilterBar briefId={b.id} f={sp} step={6} />
         {!allowed && <p className="mb-2 rounded-md bg-warning-soft px-3 py-2 text-[13px] text-warning">Bạn chỉ xem được. Duyệt cần quyền "Duyệt list KOC" (Lead B2C).</p>}
         {!waiting && !approvedN && <p className="mb-2 rounded-md bg-sunken px-3 py-2 text-[13px] text-ink-2">Chưa có KOC nào chờ duyệt. KOC có giá (bước 4) sẽ hiện ở đây.</p>}
         <form action={approve}>
@@ -763,19 +743,27 @@ async function Approve({ b, me, n, page, pop, listParams, sp }: Ctx) {
           )}
           <div className="overflow-x-auto">
             <table className="tbl">
-              <thead><tr><th>KOC</th><th className="text-right">Giá KOC báo</th><th className="text-center">Điểm</th><th>Tone khớp brand</th><th>Đánh giá</th><th /></tr></thead>
+              <thead><tr><th>KOC</th><th>Điểm phù hợp · kết luận</th><th>Theo nhóm</th><th>Giá · chi phí / view</th><th className="text-right" title="Ước tính: view trung bình × GMV / 1.000 view của kênh">GMV dự kiến / video</th><th>Mạnh · yếu</th><th /></tr></thead>
               <tbody>
-                {rowsWithDivider(rows, 6, 6, (c, dim) => {
+                {rowsWithDivider(rows, 6, 7, (c, dim) => {
                   const { d, s } = sd(c);
                   const st = c.stage as Stage;
                   const left = missingOf(s).length;
+                  const dc = (c.declare ?? {}) as Declare;
+                  const m = d.metrics;
+                  const gmv = m?.medianViews && m.gpm ? (m.medianViews * m.gpm) / 1000 : null;
+                  const decided = st === 'CONFIRMED' || st === 'APPROVED';
                   return (
                     <tr key={c.id} className={`align-top ${dim}`}>
                       <td><KocCell href={pop(c.id, 'detail')} handle={c.handle} platform={c.platform} d={d} kocId={c.kocId} /><div className="mt-0.5"><StageChip stage={st} /></div></td>
-                      <td className="text-right tabular-nums">{fmtVnd(((c.declare ?? {}) as Declare).quote)}</td>
-                      <td className="text-center"><Total score={s} /></td>
-                      <td>{st === 'CONFIRMED' || st === 'APPROVED' ? <ToneCell manual={c.manual} /> : null}</td>
-                      <td className="max-w-60 text-xs">{st === 'CONFIRMED' || st === 'APPROVED' ? <><TierChip score={s} /><div className="mt-0.5 text-ink-3">{s?.action}</div></> : <Why c={c} />}</td>
+                      <td className="text-xs">{decided ? <><Total score={s} /><div className="mt-1">{left ? <span className="text-ink-3">Còn {left} mục</span> : <TierChip score={s} />}</div><div className="mt-1 whitespace-nowrap">Tone: <ToneCell manual={c.manual} /></div></> : <><Total score={s} /><div className="mt-1"><Why c={c} /></div></>}</td>
+                      <td><GroupStrip score={s} /></td>
+                      <td className="text-xs whitespace-nowrap">{dc.quote ? <><b className="text-[13px] tabular-nums">{fmtVnd(dc.quote)}</b><div className="mt-1"><CpvTag score={s} price={dc.quote} views={m?.medianViews} /></div></> : <span className="text-ink-3">Chưa có giá</span>}{b.feeCap && dc.quote && dc.quote > b.feeCap ? <div className="text-critical">Vượt phí tối đa</div> : null}</td>
+                      <td className="text-right text-xs whitespace-nowrap tabular-nums">{gmv ? fmtVndShort(gmv) : '—'}</td>
+                      <td className="max-w-52 text-2xs">
+                        {decided && s?.strengths?.[0] ? <div className="text-positive">+ {s.strengths[0]}</div> : null}
+                        {decided && s?.weaknesses?.[0] ? <div className="text-critical">− {s.weaknesses[0]}</div> : null}
+                      </td>
                       <td>
                         <Act>
                           {allowed && st === 'CONFIRMED' && <>
@@ -785,13 +773,13 @@ async function Approve({ b, me, n, page, pop, listParams, sp }: Ctx) {
                             <Link href={pop(c.id, 'reject')} scroll={false} className={sm}>Loại</Link>
                           </>}
                           {allowed && st === 'APPROVED' && <button name="row" value={`return|${c.id}`} className="link text-xs">Bỏ duyệt</button>}
-                          <Link href={pop(c.id, 'detail')} scroll={false} className="link text-xs">Xem chi tiết</Link>
+                          <Link href={pop(c.id, 'detail')} scroll={false} className="link text-xs">Chi tiết</Link>
                         </Act>
                       </td>
                     </tr>
                   );
                 })}
-                {!rows.length && <Empty cols={6} />}
+                {!rows.length && <Empty cols={7} />}
               </tbody>
             </table>
           </div>
@@ -820,7 +808,8 @@ async function AfterAir({ b, n, page, pop, listParams, sp }: Ctx) {
   return (
     <>
       <Todo briefId={b.id} step={7} />
-      <Panel title="Kết quả sau khi air" action={<Filters sp={sp} step={7} />}>
+      <Panel title="Kết quả sau khi air">
+        <FilterBar briefId={b.id} f={sp} step={7} />
         <Summary step={7} n={n} label="KOC đã book" />
         <p className="mb-2 text-xs text-ink-3">View, GMV lấy từ booking trên Lark cùng brand (từ tháng air). Kết quả bạn ghi giúp lần tìm KOC sau chấm chính xác hơn: "Vào KOC core" gắn nhãn ở Danh bạ, "Dừng hợp tác" ghi KOC không hợp brand này.</p>
         <div className="overflow-x-auto">

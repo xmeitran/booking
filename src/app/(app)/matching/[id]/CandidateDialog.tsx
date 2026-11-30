@@ -46,7 +46,7 @@ export async function CandidateDialog({ cid, mode, brief, me, step, page, base, 
             <div className="mt-0.5 flex flex-wrap items-center gap-1.5"><StageChip stage={c.stage} />{c.kocId ? <span className="text-xs text-ink-3">Trong Danh bạ (Lark Base) · <Link href={`/contacts/${c.kocId}`} target="_blank" className="link">Hồ sơ ↗</Link></span> : <span className="text-xs text-ink-3">Ngoài Danh bạ (DWH của Tech)</span>}</div>
           </div>
         </div>
-        <div className="text-right"><div className="text-xs text-ink-3">Điểm / 100</div><div className="text-lg"><Total score={s} /></div><TierChip score={s} /></div>
+        <div className="text-right"><div className="text-xs text-ink-3">Điểm phù hợp / 100</div><div className="text-lg"><Total score={s} /></div><TierChip score={s} /></div>
       </div>
 
       {m === 'detail' && <Detail c={c} d={d} s={s} brief={brief} me={me} go={go} hidden={hidden} />}
@@ -120,7 +120,7 @@ function Detail({ c, d, s, brief, me, go, hidden }: P & { d: CandData; s: ScoreR
         </Sec>
       )}
 
-      <Sec title="Điểm ra thế nào (mỗi nhóm góp bao nhiêu điểm)">
+      <Sec title="Điểm phù hợp được cộng từ các nhóm">
         <ScoreBreakdown score={s} />
         {s?.strengths.length ? <p className="mt-2 text-xs text-positive">Mạnh: {s.strengths.join(', ')}</p> : null}
         {s?.weaknesses.length ? <p className="text-xs text-critical">Yếu: {s.weaknesses.join(', ')}</p> : null}
@@ -269,7 +269,7 @@ async function Score({ c, d, s, hidden }: P & { d: CandData; s: ScoreResult | nu
   return (
     <form action={saveManual}>{hidden}
       <details className="mb-3 rounded-md border border-line px-3 py-2" open={!left}>
-        <summary className="cursor-pointer text-[13px] font-medium">Điểm đang ra thế nào {s?.total != null && <span className="font-normal text-ink-3">· {left ? `~${Math.round(s.total)} (tạm)` : `${Math.round(s.total)} điểm`}</span>}</summary>
+        <summary className="cursor-pointer text-[13px] font-medium">Điểm phù hợp được cộng từ các nhóm {s?.total != null && <span className="font-normal text-ink-3">· {left ? `sơ bộ ${Math.round(s.total)}` : `${Math.round(s.total)} điểm chính thức`}</span>}</summary>
         <div className="mt-2"><ScoreBreakdown score={s} /></div>
       </details>
       <div className={`mb-3 rounded-md px-3 py-2 text-[13px] ${left ? 'border border-critical/30 bg-critical-soft/40' : 'bg-positive-soft text-positive'}`}>
