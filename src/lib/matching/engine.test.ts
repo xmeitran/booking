@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ageShare, evaluate, inferKl, outOfPool, regionShare, type Context, type Metrics, type Subject } from './engine';
+import { ageShare, evaluate, inferKl, likeness, outOfPool, regionShare, type Context, type Metrics, type Subject } from './engine';
 import { band, BANDS, DEFAULT_RULES, parseRules } from './spec';
 import { brandKey } from '../booking/listing';
 import { stageAfterRun } from './run';
@@ -150,4 +150,15 @@ test('tìm KOC: creator khớp từ khoá của đợt không bị loại vì sa
   assert.match(outOfPool(offCategory, ctx(), 'KL3') ?? '', /Beauty/);
   assert.equal(outOfPool({ ...offCategory, kwHits: ['kem chống nắng'] }, ctx(), 'KL3'), null);
   assert.match(outOfPool({ ...offCategory, kwHits: ['kem chống nắng'] }, ctx({ neededKls: ['KL5'] }), 'KL3') ?? '', /KL3/);
+});
+
+test('độ giống KOC brand chỉ định: cùng ngành, cùng quy mô thì cao; khác ngành, lệch quy mô thì thấp', () => {
+  const beauty = [{ name: 'Làm đẹp & chăm sóc cá nhân', share: 0.8 }, { name: 'Sức khỏe', share: 0.2 }];
+  const seed = { handle: 'mau', metrics: metrics({ categories: beauty, followers: 100_000, female: 0.8, er: 0.05 }) };
+  const twin = likeness(metrics({ categories: beauty, followers: 120_000, female: 0.82, er: 0.045 }), [seed])!;
+  const other = likeness(metrics({ categories: [{ name: 'Điện thoại & đồ điện tử', share: 1 }], followers: 5_000_000, female: 0.2, er: 0.01 }), [seed])!;
+  assert.ok(twin.v >= 90, `giống: ${twin.v}`);
+  assert.ok(other.v <= 40, `khác: ${other.v}`);
+  assert.equal(twin.seed, 'mau');
+  assert.equal(likeness(metrics({ categories: null, followers: null, female: null, er: null }), [seed]), null); // không đủ 2 mặt để so
 });

@@ -5,26 +5,27 @@
   --font-sans: var(--font-be-vietnam), system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: var(--font-jetbrains), ui-monospace, "SFMono-Regular", Consolas, monospace;
 
-  --color-canvas: #F6F7F9;
+  /* Feedback B2C 01/12/2026: nền xám đậm hơn để khung trắng tách rõ; nút chính xanh thay vì đen. */
+  --color-canvas: #ECEFF4;
   --color-surface: #FFFFFF;
-  --color-sunken: #EEF1F5;
-  --color-line: #E4E8EE;
-  --color-line-strong: #C9D1DC;
+  --color-sunken: #E8ECF2;
+  --color-line: #DCE1E9;
+  --color-line-strong: #BFC8D5;
   --color-ink: #16171A;
   --color-ink-2: #43454B;
   --color-ink-3: #686B72;
-  --color-primary: #2B2B2B;
-  --color-primary-hover: #141414;
-  --color-accent: #24457A;
-  --color-accent-hover: #1B355F;
-  --color-accent-soft: #E9EEF6;
+  --color-primary: #1F5FD1;
+  --color-primary-hover: #184DAD;
+  --color-accent: #1D56BF;
+  --color-accent-hover: #17469C;
+  --color-accent-soft: #E6EEFC;
   --color-positive: #1E6E46;
   --color-positive-soft: #E5F1E9;
   --color-warning: #855000;
   --color-warning-soft: #F7EDDB;
   --color-critical: #A3241B;
   --color-critical-soft: #F8E4E2;
-  --color-focus: #3D6BC4;
+  --color-focus: #1F5FD1;
 
   /* Cỡ chữ thành phần của b2c (chỉ thêm token mới, không đổi thang text-sm / text-xs đang dùng ở các trang khác). */
   --text-2xs: 0.6875rem;     --text-2xs--line-height: 1rem;        /* 11/16 nhãn, chip nhỏ, chú thích */
@@ -93,3 +94,9 @@ body {
     @apply text-accent hover:underline;
   }
 }
+
+/* Danh sách Creator matching: nhóm KOC "chưa tới bước / đã loại" thu gọn, bấm ▼ trên vạch để hiện (rowsWithDivider). */
+tr.below, .below-hide { display: none; }
+table:has(.below-toggle:checked) tr.below { display: table-row; }
+table:has(.below-toggle:checked) .below-show { display: none; }
+table:has(.below-toggle:checked) .below-hide { display: inline; }

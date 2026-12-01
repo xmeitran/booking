@@ -5,7 +5,8 @@
 import { db } from '../db';
 import { warehouseQuery, type Row } from './query';
 
-export type DwhResult = { views: number; gmv: number; orders: number; rows: number; days: number; at: string };
+/** orders = đơn SKU (video_sku_orders); items = sản phẩm bán trực tiếp + gián tiếp; customers = khách hàng (unique_customers). */
+export type DwhResult = { views: number; gmv: number; orders: number; items?: number; impressions?: number; clicks?: number; customers?: number; rows: number; days: number; at: string };
 export type AirResult = { views: number | null; gmv: number | null; orders: number | null; src: 'TikTok' | 'Lark'; days?: number };
 
 const DAY = 86_400_000;
@@ -49,18 +50,21 @@ export async function refreshBookingResults(): Promise<string> {
   })).map((b) => ({ id: b.id, air: b.airDate!, vids: videoIds(b.linkAir) })).filter((b) => b.vids.length);
   if (!list.length) return 'Kết quả sau air: không có booking có link video';
 
-  const per = new Map<string, { d: string; v: number; g: number; o: number }[]>();
+  const per = new Map<string, { d: string; v: number; g: number; o: number; i: number; imp: number; c: number; cu: number }[]>();
   const vids = [...new Set(list.flatMap((b) => b.vids))].map((v) => `'${v}'`).join(','); // chỉ chữ số (videoIds)
   const from = vnDay(new Date(Math.min(...list.map((b) => +b.air))));
   for (let part = 0; part < PARTS; part++) {
     await each(`SELECT t.video_id AS id, toString(t.report_date) AS d,
-        toFloat64(sum(t.video_views)) AS v, toFloat64(sum(toFloat64(t.video_attributed_gmv))) AS g, toFloat64(sum(ifNull(t.video_sku_orders, 0))) AS o
+        toFloat64(sum(t.video_views)) AS v, toFloat64(sum(toFloat64(t.video_attributed_gmv))) AS g, toFloat64(sum(ifNull(t.video_sku_orders, 0))) AS o,
+        toFloat64(sum(ifNull(t.video_items_sold, 0) + ifNull(t.video_indirect_items_sold, 0))) AS i, toFloat64(sum(ifNull(t.product_impressions, 0))) AS imp,
+        toFloat64(sum(ifNull(t.product_clicks, 0))) AS c, toFloat64(sum(ifNull(t.unique_customers, 0))) AS cu
       FROM upbase_prod.report_public_tiktok_video_performance AS t FINAL
       WHERE t._peerdb_is_deleted = 0 AND t.video_id IN (${vids}) AND t.report_date >= '${from}' AND cityHash64(t.video_id) % ${PARTS} = ${part}
       GROUP BY id, d`,
     (r) => {
       const id = String(r.id);
-      per.set(id, [...(per.get(id) ?? []), { d: String(r.d).slice(0, 10), v: Number(r.v) || 0, g: Number(r.g) || 0, o: Number(r.o) || 0 }]);
+      const n = (k: string) => Number(r[k]) || 0;
+      per.set(id, [...(per.get(id) ?? []), { d: String(r.d).slice(0, 10), v: n('v'), g: n('g'), o: n('o'), i: n('i'), imp: n('imp'), c: n('c'), cu: n('cu') }]);
     });
   }
 
@@ -68,8 +72,9 @@ export async function refreshBookingResults(): Promise<string> {
   const out = list.map((b) => {
     const start = vnDay(b.air), end = vnDay(new Date(+b.air + 30 * DAY));
     const rows = b.vids.flatMap((v) => per.get(v) ?? []).filter((r) => r.d >= start && r.d < end);
+    const sum = (k: 'v' | 'g' | 'o' | 'i' | 'imp' | 'c' | 'cu') => rows.reduce((s, r) => s + r[k], 0);
     const dwh: DwhResult = {
-      views: rows.reduce((s, r) => s + r.v, 0), gmv: rows.reduce((s, r) => s + r.g, 0), orders: rows.reduce((s, r) => s + r.o, 0),
+      views: sum('v'), gmv: sum('g'), orders: sum('o'), items: sum('i'), impressions: sum('imp'), clicks: sum('c'), customers: sum('cu'),
       rows: rows.length, days: Math.min(30, Math.floor((+now - +b.air) / DAY) + 1), at,
     };
     return { id: b.id, dwh };

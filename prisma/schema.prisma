@@ -280,7 +280,8 @@ model MatchBrief {
   id          String   @id @default(cuid())
   name        String
   template    Boolean  @default(false)
-  category    String?  // ngành hàng
+  category    String?  // ngành hàng cấp 1, tên theo ngành TikTok trong số liệu KOC (để chấm "Niche & ngành")
+  subCategory String?  // ngành cấp 2 theo danh mục chuẩn B2C (TikTok_MarketScope_Danh_muc_san_pham), chỉ để ghi
   brand       String?
   guideline   String?  // Brand guideline: link tài liệu + ghi chú
   strategy    String?  // Content strategy
@@ -295,6 +296,7 @@ model MatchBrief {
   // Khối 4. Kế hoạch và brief đợt booking (I-28 – I-38)
   productId      String?   // I-28 SKU cần book
   product        Product?  @relation(fields: [productId], references: [id], onDelete: SetNull)
+  sku            String?   // mã SKU (hàng hoá) của sản phẩm cần book
   dealPrice      Int?      // I-29 giá deal, VND
   aov            Int?      // I-29 AOV gian hàng lúc book, VND
   objective      String    @default("Convert") // I-30 Convert / Awareness
@@ -311,6 +313,7 @@ model MatchBrief {
   gmvTarget      Int?      // I-37
   crTarget       Float?    // I-37, 0.05 = 5%
   ctrTarget      Float?    // I-37
+  kpi            Json?     // mục tiêu sau air ngoài GMV: { items, skuOrders, orders, customers, visitors, impressions, uniqueImpressions } (spec.ts KPI)
   expertClaim    Boolean   @default(false) // nội dung có claim chuyên môn: bật K12
   ranAt          DateTime? // lần chạy matching gần nhất (bước 2–3)
   runNote        String?
@@ -465,6 +468,7 @@ model Product {
   store     Store?     @relation(fields: [storeId], references: [id], onDelete: SetNull)
   name      String
   extId     String?    @unique // "sc:<mã sản phẩm sàn>": nhập từ shop trên DWH (src/lib/warehouse/shopProducts.ts); trống = tạo tay
+  variants  Json?      // SKU của sản phẩm (hàng hoá): [{ sku, name, price }], nhập từ shop cùng sản phẩm
   imageUrl  String?
   usp       String?
   price     Int?

@@ -7,6 +7,7 @@ import { runOnce } from '@/lib/cronJob';
 import { db } from '@/lib/db';
 import { optInt, str } from '@/lib/form';
 import { fromLark, syncPlansJob } from '@/lib/lark/planSync';
+import { planSlots } from '@/lib/matching/data';
 import { guard } from '@/lib/auth/scope';
 import { requirePerm, requireUser } from '@/lib/auth/session';
 import { KL_LEVELS } from '../contacts/platforms';
@@ -97,7 +98,8 @@ export async function matchFromLine(fd: FormData) {
     data: {
       name, brand: line.brand?.name ?? null, brandId: line.brandId, category: line.brand?.category ?? null, productId: line.productId, planLineId: line.id, createdById: me.id,
       airMonth: line.plan.month, airWeek: line.week, budget: line.budget, format: line.contentType,
-      slots: line.tier ? [{ kl: line.tier, role: line.contentType, count: line.quantity }] : [],
+      // Số KOC theo cấp: cột KL1–KL7 của cùng dòng Lark; dòng plan có cấp riêng thì lấy dòng đó.
+      slots: await planSlots(line.id),
       note: line.note,
     },
   });

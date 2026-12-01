@@ -6,7 +6,7 @@ import { db } from '../db';
 import { brandKey } from '../booking/listing';
 import { profileInsights, USD_VND } from '../koc/kocInsights';
 import type { Benchmark, Context, History, MetricField, Metrics, MetricSrc, PastBooking, Share, Subject, Video } from './engine';
-import { CHANNEL_PLATFORMS, CHANNELS, parseNeeds, parseRules, parseSlots, SELL_MIN, type Channel, type KocMetrics, type MetricKey, type Outcome } from './spec';
+import { CHANNEL_PLATFORMS, CHANNELS, KL_LEVELS, parseNeeds, parseRules, parseSlots, SELL_MIN, type Channel, type Slot, type KocMetrics, type MetricKey, type Outcome } from './spec';
 
 // ponytail: pool từ kho giới hạn theo GMV / follower sau khi lọc ngành và follower tối thiểu; nâng khi kho đủ sạch và cần rộng hơn.
 export const POOL_CAP = 3000;
@@ -101,12 +101,16 @@ function withSell(m: Metrics | null, v: number[] | undefined): Metrics | null {
   return { ...(m ?? { ...EMPTY, source: 'Kho dữ liệu' }), clicks, ctr: enough ? clicks / imp : null, cr: enough ? orders / clicks : null };
 }
 
-/** Ngành hàng cho ô chọn ở form đợt: tên ngành TikTok trong tỷ trọng GMV của creator (ít nhất 500 creator), nhiều creator trước. */
-export async function categoryOptions() {
-  const rows = await db.$queryRaw<{ name: string }[]>`
-    select e->>'name' as name from "WarehouseCreator" w, jsonb_array_elements(w.categories) e
-    where jsonb_typeof(w.categories) = 'array' group by 1 having count(*) >= 500 order by count(*) desc`;
-  return rows.map((r) => r.name);
+/**
+ * Số KOC theo cấp từ Plan (Lark "4.1 Plan order tổng", cột KL1–KL7) cho đợt tạo từ một dòng plan: các dòng tier KL của cùng bản ghi Lark.
+ * Lark chưa có cột ngân sách theo cấp: budget chỉ có khi dòng plan tạo tay trong app có ghi.
+ */
+export async function planSlots(planLineId: string | null): Promise<Slot[]> {
+  if (!planLineId) return [];
+  const rec = planLineId.match(/^(lark-.+)-[^-]+$/)?.[1];
+  const lines = await db.planLine.findMany({ where: rec ? { id: { startsWith: `${rec}-` } } : { id: planLineId }, select: { tier: true, quantity: true, budget: true } });
+  return lines.filter((l) => l.tier && (KL_LEVELS as readonly string[]).includes(l.tier) && l.quantity > 0)
+    .map((l) => ({ kl: l.tier!, role: '', count: l.quantity, ...(l.budget ? { budget: l.budget } : {}) }));
 }
 
 /** Video nổi bật lấy thẳng từ kho khi hiện (ứng viên không lưu video). Khoá `platform|handle`. */

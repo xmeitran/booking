@@ -3,7 +3,7 @@
 import { Prisma } from '@prisma/client';
 import { db } from '../db';
 import { buildContext, loadBrief, loadSubjects, type BriefFull } from './data';
-import { evaluate, type Evaluation, type Finding, type Subject } from './engine';
+import { evaluate, likeness, type Evaluation, type Finding, type Subject } from './engine';
 import { CONTENT_CHECKS, parseNeeds, type Declare, type Manual, type Stage } from './spec';
 
 /**
@@ -14,14 +14,18 @@ const g = globalThis as unknown as { matchRuns?: Map<string, { at: Date; error?:
 export const matchRuns = (g.matchRuns ??= new Map());
 
 /** Số liệu lưu kèm ứng viên để hiện mà không phải nạp lại. Video nổi bật không lưu (nặng, ghi chậm): lấy từ kho khi hiện (topVideosOf). */
-function snapshot(s: Subject, e: Evaluation) {
+function snapshot(s: Subject, e: Evaluation, like?: { v: number; seed: string } | null) {
   const m = s.metrics;
   return {
+    ...(like && like.seed !== s.handle ? { like } : {}),
     name: s.name, avatarUrl: s.avatarUrl, niche: s.niche, kl: e.kl, klSource: e.klSource, price: e.price, priceSource: e.priceSource,
     metrics: m && { ...m, categories: m.categories?.slice(0, 5) ?? null, locations: m.locations?.slice(0, 5) ?? null, brands: m.brands.slice(0, 10), topVideos: [] },
     bookings: s.history.bookings.length, ratings: s.history.ratings.length, kwHits: s.kwHits?.length ? s.kwHits : undefined,
   };
 }
+
+/** Chấm lại một KOC: giữ độ giống KOC mẫu của lượt chạy (chỉ tính lại khi chạy cả đợt). */
+const keepLike = (data: unknown) => ((data ?? {}) as { like?: { v: number; seed: string } }).like ?? null;
 
 /** Mã loại tự động (bước 3) + nhóm 0 Bắt buộc không đạt. */
 const autoKo = (e: Evaluation): Finding[] => [...e.ko, ...(e.score.mustFail.length ? [{ code: 'G0', detail: e.score.mustFail.join('; ') }] : [])];
@@ -39,6 +43,8 @@ export async function runMatching(briefId: string): Promise<string> {
   ]);
   const t1 = Date.now();
   const ex = new Map(existing.map((c) => [`${c.platform}|${c.handle}`, c]));
+  // KOC brand chỉ định làm mẫu: chấm độ giống cho mọi KOC (lọc / xếp "Giống KOC brand chỉ định").
+  const seeds = subjects.filter((x) => ctx.include.has(x.handle));
   const seen = new Set<string>();
   const create: Prisma.MatchCandidateCreateManyInput[] = [];
   const update: Record<string, unknown>[] = [];
@@ -54,7 +60,7 @@ export async function runMatching(briefId: string): Promise<string> {
     const stage = stageAfterRun(c, e, kos.length > 0, ctx.include.has(s.handle));
     if (stage === 'KO') ko++; else if (stage === 'POOL') pool++; else if (stage === 'OUT') out++;
     const row = {
-      stage, kl: e.kl, data: snapshot(s, e) as Prisma.InputJsonObject, knockouts: kos as unknown as Prisma.InputJsonArray,
+      stage, kl: e.kl, data: snapshot(s, e, likeness(s.metrics, seeds)) as Prisma.InputJsonObject, knockouts: kos as unknown as Prisma.InputJsonArray,
       flags: flags as unknown as Prisma.InputJsonArray, score: e.score as unknown as Prisma.InputJsonObject, total: rankTotal(e), tier: e.score.tier,
     };
     if (c) update.push({ id: c.id, kocId: s.kocId, ...row });
@@ -127,7 +133,7 @@ export async function rescore(candidateId: string, patch: { declare?: Declare; m
     where: { id: c.id },
     data: {
       declare: declare as Prisma.InputJsonObject, manual: manual as Prisma.InputJsonObject, kl: e.kl, kocId: c.kocId ?? s.kocId,
-      data: snapshot(s, e) as Prisma.InputJsonObject, knockouts: autoKo(e) as unknown as Prisma.InputJsonArray,
+      data: snapshot(s, e, keepLike(c.data)) as Prisma.InputJsonObject, knockouts: autoKo(e) as unknown as Prisma.InputJsonArray,
       flags: e.flags as unknown as Prisma.InputJsonArray, score: e.score as unknown as Prisma.InputJsonObject, total: rankTotal(e), tier: e.score.tier,
     },
   });
@@ -152,7 +158,7 @@ export async function rescoreMany(briefId: string, patches: Map<string, Manual>)
     await db.matchCandidate.update({
       where: { id: c.id },
       data: {
-        manual: manual as Prisma.InputJsonObject, kl: e.kl, data: snapshot(s, e) as Prisma.InputJsonObject,
+        manual: manual as Prisma.InputJsonObject, kl: e.kl, data: snapshot(s, e, keepLike(c.data)) as Prisma.InputJsonObject,
         knockouts: autoKo(e) as unknown as Prisma.InputJsonArray, flags: e.flags as unknown as Prisma.InputJsonArray,
         score: e.score as unknown as Prisma.InputJsonObject, total: rankTotal(e), tier: e.score.tier,
       },

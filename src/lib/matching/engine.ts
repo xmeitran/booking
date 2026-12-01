@@ -430,3 +430,31 @@ export function evaluate(s: Subject, ctx: Context, d: Declare = {}, manual: Manu
   const { price, source } = priceOf(s, d);
   return { kl, klSource: s.kl ? 'Danh bạ' : inferred ? 'Suy theo follower' : null, outOfPool: outOfPool(s, ctx, kl), ko, flags, declKo: declareKnockouts(ctx, d), score, price, priceSource: source };
 }
+
+/**
+ * Độ giống KOC brand chỉ định (0–100), để dùng KOC chỉ định làm mẫu tìm KOC tương tự. Mỗi KOC mẫu so 4 mặt:
+ * ngành bán (cosine tỷ trọng GMV theo ngành), quy mô follower (lệch 10 lần = 0,5), % follower nữ, tỉ lệ tương tác (lệch tương đối).
+ * Cần so được ít nhất 2 mặt; lấy KOC mẫu giống nhất. ponytail: trọng số bằng nhau, tinh chỉnh khi có phản hồi từ B2C.
+ */
+export function likeness(a: Metrics | null, seeds: { handle: string; metrics: Metrics | null }[]): { v: number; seed: string } | null {
+  if (!a) return null;
+  let best: { v: number; seed: string } | null = null;
+  for (const { handle, metrics: s } of seeds) {
+    if (!s) continue;
+    const xs: number[] = [];
+    if (a.categories?.length && s.categories?.length) {
+      const m = new Map(s.categories.map((c) => [c.name, c.share]));
+      const dot = a.categories.reduce((t, c) => t + c.share * (m.get(c.name) ?? 0), 0);
+      const norm = (l: Share[]) => Math.sqrt(l.reduce((t, c) => t + c.share * c.share, 0));
+      const d = norm(a.categories) * norm(s.categories);
+      if (d) xs.push(dot / d);
+    }
+    if (a.followers && s.followers) xs.push(Math.max(0, 1 - Math.abs(Math.log10(a.followers) - Math.log10(s.followers)) / 2));
+    if (a.female != null && s.female != null) xs.push(1 - Math.abs(a.female - s.female));
+    if (a.er && s.er) xs.push(Math.min(a.er, s.er) / Math.max(a.er, s.er));
+    if (xs.length < 2) continue;
+    const v = Math.round((xs.reduce((t, x) => t + x, 0) / xs.length) * 100);
+    if (!best || v > best.v) best = { v, seed: handle };
+  }
+  return best;
+}

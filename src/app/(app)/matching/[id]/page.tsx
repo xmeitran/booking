@@ -6,18 +6,19 @@ import { Pager, pageOf } from '@/components/Pager';
 import { db } from '@/lib/db';
 import { fmtDate, fmtNum, fmtPct, fmtShort, fmtVnd, fmtVndShort } from '@/lib/format';
 import { FEE_DIVISOR } from '@/lib/koc/kocInsights';
+import { PRICE_TYPES } from '@/lib/booking/listing';
 import { aiOn } from '@/lib/matching/ai';
 import type { Finding, ScoreResult } from '@/lib/matching/engine';
-import { categoryOptions, topVideosOf } from '@/lib/matching/data';
+import { planSlots, topVideosOf } from '@/lib/matching/data';
 import { contentChecksFor, matchRuns } from '@/lib/matching/run';
 import {
-  criterion, DECISIONS, KL_LEVELS, KO, koLabel, OBJECTIVE_LABEL, parseNeeds, parseRules, parseSlots, STAGE_ORDER, STAGES, STEP_PICKED, STEP_WORKING, STEPS,
-  type Declare, type Outcome, type Stage,
+  capOf, criterion, DECISIONS, KL_LEVELS, KO, koLabel, KPI, OBJECTIVE_LABEL, parseKpi, parseNeeds, parseRules, parseSlots, STAGE_ORDER, STAGES, STEP_PICKED, STEP_WORKING, STEPS,
+  type Declare, type KpiKey, type Outcome, type Stage,
 } from '@/lib/matching/spec';
-import { airResult } from '@/lib/warehouse/bookingResults';
-import { warehouseStatus } from '@/lib/warehouse/creatorSync';
+import { categoryOf } from '@/lib/matching/categories';
+import { airResult, type DwhResult } from '@/lib/warehouse/bookingResults';
 import { can, requireUser } from '@/lib/auth/session';
-import { approve, deleteBrief, pick, productsOf, restoreCandidate, runNow, toListing, unshortlist } from '../actions';
+import { deleteBrief, pick, productsOf, pushToListing, restoreCandidate, runNow, saveQuotes, unshortlist } from '../actions';
 import { AiBriefBox, BriefForm } from '../BriefForm';
 import { Audience, channelUrl, CpvTag, currentStep, Findings, GroupStrip, KocCell, StageChip, Stepper, TierChip, Todo, TopCategory, Total, type CandData } from '../parts';
 import { FILTER_KEYS, FilterBar, filterSql, hrefWith, orderSql, type Filters } from './filters';
@@ -29,7 +30,8 @@ type Search = Filters & { step?: string; c?: string; m?: string; from?: string; 
 const PER = 50;
 const hhmm = (d: Date) => d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Ho_Chi_Minh' });
 /** Link cũ theo 10 bước (bookmark, listing) → bước mới. */
-const OLD_STEP: Record<number, number> = { 8: 6, 9: 6, 10: 7 };
+// Link cũ: luồng 10 bước (8–10) và 7 bước (bước 7 Sau khi air nay là bước 6; bước 6 Lead duyệt đã gộp vào bước 5).
+const OLD_STEP: Record<number, number> = { 7: 6, 8: 5, 9: 5, 10: 6 };
 /** Mọi bước dùng chung một thứ tự: KOC đi xa nhất lên đầu (STAGE_ORDER), cùng trạng thái thì điểm cao trước. */
 const RANK = Prisma.raw(`case stage ${STAGE_ORDER.map((st, i) => `when '${st}' then ${i}`).join(' ')} else 99 end`);
 const sd = (c: MatchCandidate) => ({ d: (c.data ?? {}) as CandData, s: (c.score ?? null) as ScoreResult | null, ko: (c.knockouts ?? []) as Finding[], flags: (c.flags ?? []) as Finding[] });
@@ -57,10 +59,10 @@ export default async function BriefPage({ params, searchParams }: { params: Prom
   const base = `/matching/${id}?${new URLSearchParams([['step', String(step)], ...(sp.page ? [['page', sp.page]] : []), ...filters])}`;
   const pop = (cid: string, m: Mode) => `${base}&c=${cid}&m=${m}`;
   const listParams = new URLSearchParams([['step', String(step)], ...filters]);
-  const [brands, products, categories, ai] = await Promise.all([
+  const [brands, products, fromPlan, ai] = await Promise.all([
     sp.edit ? db.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true, category: true } }) : [],
     sp.edit && b.brandId ? productsOf(b.brandId) : [],
-    sp.edit ? categoryOptions() : [],
+    sp.edit && !parseSlots(b.slots).length ? planSlots(b.planLineId) : [],
     aiOn(),
   ]);
   const run = matchRuns.get(id);
@@ -96,14 +98,13 @@ export default async function BriefPage({ params, searchParams }: { params: Prom
       {step === 3 && <ContentCheck {...ctx} />}
       {step === 4 && <Quote {...ctx} />}
       {step === 5 && <Scoring {...ctx} />}
-      {step === 6 && <Approve {...ctx} />}
-      {step === 7 && <AfterAir {...ctx} />}
+      {step === 6 && <AfterAir {...ctx} />}
 
       {sp.c && <CandidateDialog cid={sp.c} mode={(sp.m as Mode) || 'detail'} from={sp.from as Mode | undefined} brief={b} me={me} step={step} page={sp.page} base={base} err={sp.err} />}
       {sp.edit && (
         <Dialog title="Sửa yêu cầu của đợt" closeHref={`/matching/${id}?step=${step}`} wide>
           {ai && <div className="mb-4"><AiBriefBox briefId={b.id} plan={b.plan} /></div>}
-          <BriefForm brief={b} brands={brands} products={products} categories={categories} cancel={`/matching/${id}?step=${step}`} />
+          <BriefForm brief={b} brands={brands} products={products} planSlots={fromPlan} cancel={`/matching/${id}?step=${step}`} />
           {(can(me, 'brief.deleteAny') || b.createdById === me.id) && (
             <form action={deleteBrief} className="mt-4 border-t border-line pt-4">
               <input type="hidden" name="id" value={b.id} />
@@ -120,7 +121,7 @@ type Brief = NonNullable<Awaited<ReturnType<typeof db.matchBrief.findUnique<{ wh
 type Ctx = { b: Brief; me: Awaited<ReturnType<typeof requireUser>>; n: Partial<Record<Stage, number>>; step: number; page: number; base: string; pop: (cid: string, m: Mode) => string; listParams: URLSearchParams; sp: Search; ai: boolean; running: boolean };
 
 const Panel = ({ title, action, children }: { title: React.ReactNode; action?: React.ReactNode; children: React.ReactNode }) => (
-  <section className="mb-4 rounded-lg border border-line bg-surface px-5 py-4">
+  <section className="mb-4 rounded-lg border border-line bg-surface px-5 py-4 shadow-[0_1px_3px_rgba(16,24,40,0.08)]">
     <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><h2 className="text-base font-semibold">{title}</h2>{action}</div>
     {children}
   </section>
@@ -147,13 +148,38 @@ const Act = ({ children }: { children: React.ReactNode }) => <div className="fle
 const sm = 'btn h-7 px-2.5 text-xs';
 
 // ---------------------------------------------------------------- Bước 1. Yêu cầu
-async function Inputs({ b, ai, running }: Ctx) {
+/** Nguồn số liệu và lần cập nhật gần nhất: nút ⓘ, bấm mới hiện (không chiếm chỗ trên màn). */
+const SOURCES: [string, string, string][] = [
+  ['warehouse-creators', 'Hồ sơ creator: follower, view, GMV, chân dung follower, video nổi bật', 'DWH · 9:30 mỗi sáng'],
+  ['data-sources', 'Video, đơn, LIVE của KOC cho shop UpBase; CTR / CR; kết quả 30 ngày sau air; sản phẩm của shop', 'DWH · 6 giờ một lần'],
+  ['bookings', 'Lịch sử book, giá chốt, KPI sau air', 'Lark · mỗi giờ'],
+  ['plans', 'Plan order tổng: số KOC theo cấp KL1–KL7', 'Lark · mỗi giờ'],
+];
+async function SourceInfo() {
+  const rows = await db.syncState.findMany({ where: { id: { in: SOURCES.map((x) => x[0]) } }, select: { id: true, finishedAt: true } });
+  const at = new Map(rows.map((r) => [r.id, r.finishedAt]));
+  return (
+    <details className="relative">
+      <summary className="btn h-8 cursor-pointer list-none px-2.5 text-xs" title="Số liệu lấy từ đâu, cập nhật lúc nào">ⓘ Nguồn số liệu</summary>
+      <div className="absolute right-0 z-20 mt-1 w-[28rem] rounded-md border border-line-strong bg-surface p-3 text-xs shadow-lg">
+        <table className="w-full"><tbody>
+          {SOURCES.map(([id, what, where]) => (
+            <tr key={id} className="border-b border-line last:border-0 align-top"><td className="py-1.5 pr-2">{what}<div className="text-ink-3">{where}</div></td><td className="py-1.5 text-right whitespace-nowrap text-ink-2">{at.get(id) ? `${fmtDate(at.get(id))} ${hhmm(at.get(id)!)}` : '—'}</td></tr>
+          ))}
+        </tbody></table>
+        <p className="mt-2 text-ink-3">Nội dung video (phốt, nói quá, đối thủ) kho chưa có: Booker xem kênh ở bước 3. Giá và cam kết của KOC: ghi ở bước 4.</p>
+      </div>
+    </details>
+  );
+}
+
+async function Inputs({ b }: Ctx) {
   const brand = b.brandRef;
   const p = b.product;
   const rules = parseRules(brand?.rules);
   const slots = parseSlots(b.slots);
   const nd = parseNeeds(b.needs);
-  const wh = await warehouseStatus();
+  const kpi = parseKpi(b.kpi);
   const brandLink = brand ? `/catalog/${brand.id}` : '/catalog';
   const gender = nd.targetGender || p?.targetGender;
   const ageMin = nd.ageMin ?? p?.ageMin, ageMax = nd.ageMax ?? p?.ageMax;
@@ -163,28 +189,25 @@ async function Inputs({ b, ai, running }: Ctx) {
   const kls = KL_LEVELS.filter((lv) => rules.kl[lv]?.followersMin != null);
   return (
     <>
-      <Todo briefId={b.id} step={1}>
-        <Link href={`/matching/${b.id}?step=1&edit=1`} className="btn h-8 px-3 text-xs">Sửa yêu cầu{ai ? ' / dán brief cho AI' : ''}</Link>
-        <RunButton b={b} running={running} small />
-      </Todo>
+      <Todo briefId={b.id} step={1} next={false} aside={<SourceInfo />} />
       <div className="grid gap-4 xl:grid-cols-2">
         <Panel title="Yêu cầu của đợt" action={<Link href={`/matching/${b.id}?step=1&edit=1`} className="btn h-8 px-3 text-xs">Sửa</Link>}>
           <dl>
             <Row k="Brand" v={brand?.name} miss="không lọc được theo ngành, không kiểm được trùng booking" />
-            <Row k="Sản phẩm" v={p ? `${p.name}${p.price ? ` · ${fmtVnd(p.price)}` : ''}` : null} />
-            <Row k="Ngành hàng" v={b.category ?? brand?.category} miss='không chấm được "Niche & ngành", không lọc KOC theo ngành' />
+            <Row k="Sản phẩm" v={p ? `${p.name}${b.sku ? ` · SKU ${b.sku}` : ''}${p.price ? ` · ${fmtVnd(p.price)}` : ''}` : null} />
+            <Row k="Ngành hàng" v={(b.category ?? brand?.category) && `${categoryOf(b.category ?? brand?.category)?.name ?? b.category ?? brand?.category}${b.subCategory ? ` › ${b.subCategory}` : ''}`} miss='không chấm được "Niche & ngành", không lọc KOC theo ngành' />
             <Row k="Kênh · mục tiêu" v={`${b.channel} · ${OBJECTIVE_LABEL[b.objective] ?? b.objective}${b.gmvMax ? ' · chạy GMV Max' : ''}`} />
             <Row k="Air" v={air(b.airMonth, b.airWeek)} miss="không kiểm được KOC vừa book gần ngày air" />
-            <Row k="Cần bao nhiêu KOC" v={slots.map((s) => `${s.count} KOC ${s.kl}${s.role ? ` (${s.role})` : ''}`).join(', ')} miss="hệ thống tìm mọi cấp KOC" />
-            <Row k="Ngân sách" v={[b.budget && `Tổng ${fmtVndShort(b.budget)}`, b.feeCap && `tối đa ${fmtVndShort(b.feeCap)} / KOC`].filter(Boolean).join(' · ')} />
-            <Row k="Mục tiêu" v={[b.gmvTarget && `GMV ${fmtVndShort(b.gmvTarget)}`, b.ctrTarget != null && `CTR ${fmtPct(b.ctrTarget)}`, b.crTarget != null && `CR ${fmtPct(b.crTarget)}`].filter(Boolean).join(' · ')} />
+            <Row k="Cần bao nhiêu KOC" v={slots.map((s) => `${s.count} KOC ${s.kl}${s.budget ? ` (${fmtVndShort(s.budget)})` : ''}`).join(', ')} miss="hệ thống tìm mọi cấp KOC" />
+            <Row k="Tổng ngân sách" v={b.budget ? fmtVndShort(b.budget) : null} />
+            <Row k="Mục tiêu sau air" v={[b.gmvTarget && `GMV ${fmtVndShort(b.gmvTarget)}`, ...KPI.flatMap((k) => kpi[k.key] ? [`${k.label.split(' (')[0]} ${fmtNum(kpi[k.key])}`] : []), b.ctrTarget != null && `CTR ${fmtPct(b.ctrTarget)}`, b.crTarget != null && `CR ${fmtPct(b.crTarget)}`].filter(Boolean).join(' · ')} />
           </dl>
         </Panel>
         <Panel title="Yêu cầu nội dung" action={<Link href={`/matching/${b.id}?step=1&edit=1`} className="btn h-8 px-3 text-xs">Sửa</Link>}>
           <dl>
             <Row k="Tóm tắt" v={nd.summary} />
             <Row k="Khách hàng (TA)" v={[gender, (ageMin || ageMax) && `${ageMin ?? '?'}–${ageMax ?? '?'} tuổi`, regions.length && regions.join(', ')].filter(Boolean).join(', ')} miss='máy không chấm được "Tệp follower khớp TA", Booker phải chấm tay ở bước 5' />
-            <Row k="Tone · thông điệp" v={[nd.tone, nd.usp ?? p?.usp ?? brand?.usp].filter(Boolean).join(' · ')} />
+            <Row k="Thông điệp" v={nd.usp ?? p?.usp ?? brand?.usp} />
             <Row k="Đối thủ" v={competitors.join(', ')} miss="không cảnh báo được KOC đăng sản phẩm đối thủ" />
             <Row k="Từ bị cấm" v={banned.join(', ')} />
             <Row k="KOC không muốn" v={[...(p?.exclusions ?? []), ...(nd.exclusions ?? [])].join('\n')} />
@@ -199,12 +222,6 @@ async function Inputs({ b, ai, running }: Ctx) {
             <Row k="Bán hàng ngành tối thiểu" v={`${rules.industryGmvMin}% GMV của kênh`} />
           </dl>
         </Panel>
-        <Panel title="Số liệu lấy từ đâu">
-          <p className="text-[13px] text-ink-2">
-            Follower, view, GMV, chân dung follower, video nổi bật: kho dữ liệu UpBase{wh ? ` (${fmtNum(wh.count)} creator, cập nhật ${fmtDate(wh.at)})` : ''}. Lịch sử book, giá đã book: booking trên Lark.
-            Nội dung video (phốt, nói quá, đối thủ) kho chưa có: bạn xem kênh ở bước 3 (Kiểm tra nội dung). Giá và cam kết của KOC: bạn ghi ở bước 4 (Hỏi giá KOC).
-          </p>
-        </Panel>
       </div>
     </>
   );
@@ -212,8 +229,8 @@ async function Inputs({ b, ai, running }: Ctx) {
 
 // ---------------------------------------------------------------- Danh sách chung của bước 2–5
 /** Một trang danh sách đầy đủ của đợt (không bỏ KOC nào), xếp theo trạng thái rồi điểm; lọc theo ID kênh, nguồn, trạng thái, lý do loại. */
-async function listPage(b: Brief, sp: Search, page: number, exclude: Stage[] = []) {
-  const conds: Prisma.Sql[] = [Prisma.sql`"briefId" = ${b.id}`, ...filterSql(sp)];
+async function listPage(b: Brief, sp: Search, page: number, exclude: Stage[] = [], extra: Prisma.Sql[] = []) {
+  const conds: Prisma.Sql[] = [Prisma.sql`"briefId" = ${b.id}`, ...filterSql(sp), ...extra];
   if (exclude.length && !sp.stage) conds.push(Prisma.sql`stage <> all(${exclude})`);
   const where = Prisma.join(conds, ' and ');
   const [ids, count] = await Promise.all([
@@ -234,17 +251,28 @@ const active = (step: number, stage: string) => picked(step, stage) || (STEP_WOR
 const pickedCount = (step: number, n: Partial<Record<Stage, number>>) => STEP_PICKED[step].reduce((x, st) => x + (n[st] ?? 0), 0);
 const allCount = (n: Partial<Record<Stage, number>>) => Object.values(n).reduce((x, y) => x + (y ?? 0), 0);
 
-/** Dòng của bảng: KOC chưa qua bước này mờ đi và nằm dưới vạch. */
+/**
+ * Dòng của bảng: KOC chưa qua bước này mờ đi, nằm dưới vạch và mặc định thu gọn (bấm ▼ để hiện; CSS .below-toggle ở globals.css).
+ * Trang chỉ có KOC dưới vạch (vd đang lọc theo lý do loại) thì mở sẵn.
+ */
 function rowsWithDivider(rows: MatchCandidate[], step: number, cols: number, render: (c: MatchCandidate, dim: string) => React.ReactNode) {
   const out: React.ReactNode[] = [];
+  const below = rows.filter((c) => !active(step, c.stage)).length;
   let divided = false;
   for (const c of rows) {
     const on = active(step, c.stage);
     if (!on && !divided) {
       divided = true;
-      out.push(<tr key="divider"><td colSpan={cols} className="bg-sunken py-1.5 text-center text-xs text-ink-3">KOC dưới đây chưa tới bước này hoặc đã bị loại (vẫn giữ để xem lại, không bị xoá)</td></tr>);
+      out.push(
+        <tr key="divider"><td colSpan={cols} className="bg-sunken py-1.5 text-center text-xs text-ink-2">
+          <label className="cursor-pointer hover:text-ink">
+            <input type="checkbox" className="below-toggle sr-only" defaultChecked={out.length === 0} />
+            <span className="below-show">▼ Hiện</span><span className="below-hide">▲ Ẩn</span> {below} KOC chưa tới bước này hoặc đã bị loại <span className="text-ink-3">(vẫn giữ để xem lại, không bị xoá)</span>
+          </label>
+        </td></tr>,
+      );
     }
-    out.push(render(c, on ? '' : 'opacity-60'));
+    out.push(render(c, on ? '' : 'below opacity-60'));
   }
   return out;
 }
@@ -414,14 +442,24 @@ const SubStep = ({ i, title, tag, children }: { i: number; title: string; tag?: 
     {children}
   </li>
 );
+/** Bước 3 mặc định chỉ hiện KOC đề xuất: mỗi cấp lấy số KOC điểm cao nhất bằng SUGGEST lần số cần book (feedback: pool > 5.000 KOC quá nhiều để xem). */
+const SUGGEST = 3;
 async function ContentCheck({ b, n, page, pop, listParams, sp }: Ctx) {
   if (!b.ranAt) return <><Todo briefId={b.id} step={3} /><NotRun /></>;
   const codes = contentChecksFor(b);
+  const slots = parseSlots(b.slots);
+  const showAll = sp.all === '1' || !slots.length;
+  const top = slots.length ? Prisma.sql`id in (select id from (
+      select id, kl, row_number() over (partition by kl order by total desc nulls last, handle) rn from "MatchCandidate" where "briefId" = ${b.id} and stage = 'POOL'
+    ) x where ${Prisma.join(slots.map((s) => Prisma.sql`(x.kl = ${s.kl} and x.rn <= ${s.count * SUGGEST})`), ' or ')})` : null;
   // KOC đã chọn gom thành khung gọn trên cùng; bảng chính bắt đầu ngay bằng KOC đang xét cần kiểm (không bỏ KOC nào).
   const chosen: Stage[] = ['APPROVED', 'CONFIRMED', 'SHORTLIST'];
-  const [{ rows, total }, fill, picked] = await Promise.all([
-    listPage(b, sp, page, chosen), slotFill(b, chosen),
+  const nd = parseNeeds(b.needs);
+  const exclusions = [...new Set([...(b.product?.exclusions ?? []), ...(nd.exclusions ?? [])])];
+  const [{ rows, total }, fill, picked, suggested] = await Promise.all([
+    listPage(b, sp, page, chosen, showAll || !top ? [] : [Prisma.sql`(stage <> 'POOL' or ${top})`]), slotFill(b, chosen),
     sp.stage ? [] : db.matchCandidate.findMany({ where: { briefId: b.id, stage: { in: chosen } }, orderBy: [{ total: { sort: 'desc', nulls: 'last' } }], take: 300 }),
+    top ? db.$queryRaw<{ n: number }[]>`select count(*)::int n from "MatchCandidate" where "briefId" = ${b.id} and stage = 'POOL' and ${top}` : [],
   ]);
   const need = fill.slots.reduce((s, x) => s + x.count, 0);
   const pool = n.POOL ?? 0;
@@ -445,6 +483,8 @@ async function ContentCheck({ b, n, page, pop, listParams, sp }: Ctx) {
           <SubStep i={1} title="Xem kênh">
             <p className="text-ink-2">Kiểm tra video gần đây theo các tiêu chí:</p>
             <ul className="flex flex-wrap gap-1">{codes.map((c) => <li key={c} className="pill bg-warning-soft text-warning" title={KO[c].rule}>{KO[c].label}</li>)}</ul>
+            {exclusions.length > 0 && <div className="text-xs"><span className="text-ink-3">Kiểu KOC brand không muốn (loại với lý do &quot;Rơi vào trường hợp loại của sản phẩm&quot;):</span><ul className="mt-0.5 list-disc pl-4 text-ink-2">{exclusions.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+            <p className="text-xs text-ink-3">Video gắn giỏ của KOC cho shop UpBase: mở &quot;Xem chi tiết&quot; → &quot;Video gắn giỏ&quot;.</p>
           </SubStep>
           <SubStep i={2} title="Chọn hoặc loại">
             <ul className="space-y-1 text-ink-2">
@@ -456,6 +496,13 @@ async function ContentCheck({ b, n, page, pop, listParams, sp }: Ctx) {
         </ol>
       </section>
       <Panel title={<>Danh sách KOC <span className="text-[13px] font-normal text-ink-3">· {fmtNum(pool)} đang xét · {fmtNum(total)} khớp bộ lọc</span></>}>
+        {top && (
+          <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-accent/30 bg-accent-soft/40 px-3 py-2 text-[13px]">
+            <Link href={hrefWith(sp, 3, { all: '' })} scroll={false} className={`pill ${!showAll ? 'bg-accent text-surface' : 'bg-surface text-ink-2'}`}>Đề xuất: {fmtNum(suggested[0]?.n ?? 0)} KOC</Link>
+            <Link href={hrefWith(sp, 3, { all: '1' })} scroll={false} className={`pill ${showAll ? 'bg-accent text-surface' : 'bg-surface text-ink-2'}`}>Tất cả đang xét: {fmtNum(pool)} KOC</Link>
+            <span className="text-xs text-ink-3">Đề xuất = mỗi cấp lấy KOC điểm cao nhất, gấp {SUGGEST} lần số cần book ({slots.map((s) => `${s.kl}: ${s.count * SUGGEST}`).join(', ')}).</span>
+          </div>
+        )}
         <FilterBar briefId={b.id} f={sp} step={3} />
         <form action={pick}>
           <ListCtx b={b} step={3} sp={sp} />
@@ -533,14 +580,24 @@ async function Quote({ b, n, page, pop, listParams, sp }: Ctx) {
   if (!b.ranAt) return <><Todo briefId={b.id} step={4} /><NotRun /></>;
   const [{ rows, total }, asked] = await Promise.all([
     listPage(b, sp, page),
-    db.matchCandidate.findMany({ where: { briefId: b.id, stage: { in: ['SHORTLIST', 'CONFIRMED', 'APPROVED'] } }, select: { stage: true, declare: true } }),
+    db.matchCandidate.findMany({ where: { briefId: b.id, stage: { in: ['SHORTLIST', 'CONFIRMED', 'APPROVED'] } }, select: { stage: true, declare: true, kl: true } }),
   ]);
   const kocIds = rows.map((c) => c.kocId).filter((x): x is string => !!x);
   const contacts = new Map((kocIds.length ? await db.koc.findMany({ where: { id: { in: kocIds } }, select: { id: true, phone: true, zalo: true, email: true, pic: { select: { name: true } } } }) : []).map((k) => [k.id, k]));
-  const quotes = asked.map((c) => ((c.declare ?? {}) as Declare).quote ?? 0);
-  const quoted = quotes.filter(Boolean).length;
-  const sum = quotes.reduce((x, y) => x + y, 0);
-  const over = b.feeCap ? quotes.filter((q) => q > b.feeCap!).length : 0;
+  const slots = parseSlots(b.slots);
+  const hasCap = slots.some((s) => s.budget);
+  const quoteOf = (c: { declare: unknown }) => ((c.declare ?? {}) as Declare).quote ?? 0;
+  const quoted = asked.filter(quoteOf).length;
+  const sum = asked.reduce((x, c) => x + quoteOf(c), 0);
+  const over = asked.filter((c) => { const cap = capOf(slots, c.kl); return cap && quoteOf(c) > cap; }).length;
+  const editable = rows.some((c) => c.stage === 'SHORTLIST' || c.stage === 'CONFIRMED');
+  const yn = (v: boolean | undefined) => (v === true ? 'yes' : v === false ? 'no' : '');
+  const YN = ({ name, v, need }: { name: string; v: boolean | undefined; need?: boolean }) => (
+    <select name={name} defaultValue={yn(v)} aria-label={name} className={`input h-8 w-24 text-xs ${v === undefined && need ? 'border-warning' : ''}`}>
+      <option value="">Chưa rõ</option><option value="yes">Có</option><option value="no">Không</option>
+    </select>
+  );
+  const Save = () => <button className="btn btn-primary h-8 px-3 text-xs">Lưu giá</button>;
   return (
     <>
       <Todo briefId={b.id} step={4} />
@@ -556,53 +613,65 @@ async function Quote({ b, n, page, pop, listParams, sp }: Ctx) {
           <div className="text-2xs text-ink-3">Gồm thuế TNCN ~{fmtVndShort(sum / FEE_DIVISOR)}</div>
         </div>
         <div className="rounded-lg border border-line bg-surface px-4 py-3">
-          <div className="text-xs text-ink-3">Vượt phí tối đa mỗi KOC{b.feeCap ? ` (${fmtVndShort(b.feeCap)})` : ''}</div>
-          <div className={`text-lg font-semibold tabular-nums ${over ? 'text-critical' : ''}`}>{b.feeCap ? `${over} KOC` : 'Chưa đặt phí tối đa'}</div>
+          <div className="text-xs text-ink-3">Giá vượt ngân sách mỗi KOC của cấp</div>
+          <div className={`text-lg font-semibold tabular-nums ${over ? 'text-critical' : ''}`}>{hasCap ? `${over} KOC` : 'Chưa nhập ngân sách theo cấp'}</div>
+          {hasCap && <div className="text-2xs text-ink-3">{slots.filter((s) => s.budget).map((s) => `${s.kl} ≈ ${fmtVndShort(capOf(slots, s.kl))}`).join(' · ')}</div>}
         </div>
       </section>
       <Panel title={<>Hỏi giá KOC <span className="text-[13px] font-normal text-ink-3">· {fmtNum(n.SHORTLIST ?? 0)} đang hỏi · {fmtNum(n.CONFIRMED ?? 0)} đã báo giá</span></>}>
-        <p className="mb-2 text-xs text-ink-3">Đủ giá và cam kết{b.gmvMax ? ' (gồm ads code)' : ''} → KOC chuyển &quot;Đã báo giá&quot;. Chi phí / view so với mức chuẩn cùng cấp.</p>
+        <p className="mb-2 text-xs text-ink-3">Nhập giá và cam kết ngay trên bảng rồi bấm &quot;Lưu giá&quot;. Đủ giá và cam kết{b.gmvMax ? ' (gồm ads code)' : ''} → KOC chuyển &quot;Đã báo giá&quot;. &quot;Lịch sử&quot;: giá cũ của KOC và thông tin thêm (số ngày chạy ads, sửa kịch bản…).</p>
         <FilterBar briefId={b.id} f={sp} step={4} />
-        <form action={unshortlist}>
-          <input type="hidden" name="step" value={4} /><input type="hidden" name="page" value={sp.page ?? ''} />
+        <form action={saveQuotes}>
+          <input type="hidden" name="briefId" value={b.id} /><input type="hidden" name="step" value={4} /><input type="hidden" name="page" value={sp.page ?? ''} />
+          {editable && <div className="mb-2 flex justify-end"><Save /></div>}
           <div className="overflow-x-auto">
             <table className="tbl">
-              <thead><tr><th>KOC · liên hệ</th><th className="text-right">Giá gợi ý</th><th className="text-right">Giá KOC báo</th><th>Chi phí / view</th><th>Cam kết</th><th className="text-center">Điểm</th><th /></tr></thead>
+              <thead><tr><th>KOC · liên hệ</th><th className="text-right">Giá gợi ý</th><th>Giá KOC báo (₫, chưa thuế)</th><th>Loại giá</th><th>Không đăng đối thủ sau air</th><th>Ads code / Spark Ads{b.gmvMax ? ' *' : ''}</th><th>Chi phí / view</th><th className="text-center">Điểm</th><th /></tr></thead>
               <tbody>
-                {rowsWithDivider(rows, 4, 7, (c, dim) => {
+                {rowsWithDivider(rows, 4, 9, (c, dim) => {
                   const { d, s } = sd(c);
                   const dc = (c.declare ?? {}) as Declare;
                   const st = c.stage as Stage;
-                  const on = st === 'SHORTLIST' || st === 'CONFIRMED' || st === 'APPROVED';
+                  const edit = st === 'SHORTLIST' || st === 'CONFIRMED';
+                  const on = edit || st === 'APPROVED';
                   const k = c.kocId ? contacts.get(c.kocId) : null;
                   const phone = k?.zalo ?? k?.phone;
+                  const cap = capOf(slots, c.kl);
                   return (
                     <tr key={c.id} className={`align-top ${dim}`}>
                       <td>
+                        {edit && <input type="hidden" name="row" value={c.id} />}
                         <KocCell href={pop(c.id, 'detail')} handle={c.handle} platform={c.platform} d={d} kocId={c.kocId} />
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs"><StageChip stage={st} />
                           {on && (k ? <span className="text-ink-2">{phone ? `Zalo ${phone}` : k.email ?? <span className="text-ink-3">Chưa có liên hệ</span>}{k.pic?.name ? <span className="text-ink-3"> · {k.pic.name}</span> : null} · <Link href={`/contacts/${c.kocId}`} target="_blank" className="link">Hồ sơ ↗</Link></span> : <span className="text-ink-3">Ngoài Danh bạ: liên hệ qua kênh</span>)}
                         </div>
                       </td>
                       <td className="text-right text-xs whitespace-nowrap tabular-nums">{d.priceSource && d.priceSource !== 'Giá KOC báo' ? <>{fmtVnd(d.price)}<div className="text-ink-3">{d.priceSource}</div></> : <span className="text-ink-3">—</span>}</td>
-                      <td className="text-right whitespace-nowrap tabular-nums">{dc.quote ? <b>{fmtVnd(dc.quote)}</b> : <span className="text-ink-3">—</span>}{b.feeCap && dc.quote && dc.quote > b.feeCap ? <div className="text-xs text-critical">Vượt phí tối đa</div> : null}</td>
+                      <td>
+                        {edit ? <input name={`q|${c.id}`} inputMode="numeric" defaultValue={dc.quote ?? ''} placeholder="VD: 2000000" aria-label={`Giá @${c.handle}`} className="input h-8 w-32 text-right tabular-nums" />
+                          : dc.quote ? <b className="tabular-nums">{fmtVnd(dc.quote)}</b> : <span className="text-ink-3">—</span>}
+                        {cap && dc.quote && dc.quote > cap ? <div className="text-xs text-critical">Vượt {c.kl} ≈ {fmtVndShort(cap)}</div> : null}
+                      </td>
+                      <td>{edit ? <select name={`pt|${c.id}`} defaultValue={dc.priceType ?? 'Video'} aria-label="Loại giá" className="input h-8 w-28 text-xs">{PRICE_TYPES.map((p) => <option key={p}>{p}</option>)}</select> : <span className="text-xs">{dc.priceType ?? '—'}</span>}</td>
+                      <td>{edit ? <YN name={`nc|${c.id}`} v={dc.noCompetitor} need /> : on ? <Commit label="" v={dc.noCompetitor} /> : null}</td>
+                      <td>{edit ? <YN name={`ads|${c.id}`} v={dc.adsCode} need={b.gmvMax} /> : on ? <Commit label="" v={dc.adsCode} /> : null}</td>
                       <td>{dc.quote ? <CpvTag score={s} price={dc.quote} views={d.metrics?.medianViews} /> : <span className="text-xs text-ink-3">Chờ giá</span>}</td>
-                      <td>{on ? <div className="flex flex-wrap gap-1"><Commit label="Không đăng đối thủ" v={dc.noCompetitor} need /><Commit label="Ads code" v={dc.adsCode} need={b.gmvMax} />{b.expertClaim && <Commit label="Chứng chỉ" v={dc.certificate ? true : dc.declared ? false : undefined} need />}</div> : null}</td>
                       <td className="text-center"><Total score={s} /></td>
                       <td>
                         <Act>
-                          {(st === 'SHORTLIST' || st === 'CONFIRMED') && <Link href={pop(c.id, 'price')} scroll={false} className={`${sm} ${dc.quote ? '' : 'btn-primary'}`}>{dc.quote ? 'Sửa giá' : 'Nhập giá'}</Link>}
-                          {st === 'SHORTLIST' && <button name="one" value={c.id} className="link text-xs">Bỏ chọn</button>}
+                          {edit && <Link href={pop(c.id, 'price')} scroll={false} className={sm} title="Lịch sử giá của KOC và thông tin thêm">Lịch sử</Link>}
+                          {st === 'SHORTLIST' && <button formAction={unshortlist} name="one" value={c.id} className="link text-xs">Bỏ chọn</button>}
                           {!on && <Link href={pop(c.id, 'detail')} scroll={false} className="link text-xs">Chi tiết</Link>}
                         </Act>
                       </td>
                     </tr>
                   );
                 })}
-                {!rows.length && <Empty cols={7} />}
+                {!rows.length && <Empty cols={9} />}
               </tbody>
             </table>
           </div>
+          {editable && <div className="mt-2 flex justify-end"><Save /></div>}
         </form>
         <Pager params={listParams} page={page} perPage={PER} total={total} />
       </Panel>
@@ -631,26 +700,37 @@ function MissingCell({ s }: { s: ScoreResult | null }) {
   );
 }
 /**
- * Màn hoàn tất điểm: tiến độ đủ điểm, việc còn lại (nhập số liệu / chấm mắt) và dải điểm nhóm để so KOC.
- * KOC còn thiếu lên trước (việc cần làm), KOC đủ điểm xếp theo điểm chính thức.
+ * Bước 5: hoàn tất điểm rồi chọn KOC đẩy sang Listing (bỏ bước Lead duyệt). KOC còn thiếu lên trước (việc cần làm);
+ * KOC đủ tiêu chí có ô tick + chọn đợt listing; KOC đã đẩy nằm riêng cuối trang.
  */
-async function Scoring({ b, pop }: Ctx) {
+async function Scoring({ b, me, pop }: Ctx) {
   if (!b.ranAt) return <><Todo briefId={b.id} step={5} /><NotRun /></>;
-  const rows = await db.matchCandidate.findMany({ where: { briefId: b.id, stage: { in: ['SHORTLIST', 'CONFIRMED', 'APPROVED'] } }, orderBy: [{ total: { sort: 'desc', nulls: 'last' } }], take: 500 });
-  const full = rows.filter((c) => !missingOf(sd(c).s).length);
-  const partial = rows.filter((c) => missingOf(sd(c).s).length);
+  const [rows, batches] = await Promise.all([
+    db.matchCandidate.findMany({ where: { briefId: b.id, stage: { in: ['SHORTLIST', 'CONFIRMED', 'APPROVED'] } }, orderBy: [{ total: { sort: 'desc', nulls: 'last' } }], take: 500 }),
+    db.listingBatch.findMany({ where: { OR: [{ briefId: b.id }, ...(b.brand ? [{ brand: b.brand, briefId: null, NOT: { id: { startsWith: 'lark-' } } }] : [])] }, orderBy: { updatedAt: 'desc' }, take: 20, select: { id: true, name: true, month: true, briefId: true, _count: { select: { items: true } } } }),
+  ]);
+  const pushed = rows.filter((c) => c.stage === 'APPROVED');
+  const open = rows.filter((c) => c.stage !== 'APPROVED');
+  const full = open.filter((c) => !missingOf(sd(c).s).length);
+  const partial = open.filter((c) => missingOf(sd(c).s).length);
   const needData = partial.filter((c) => missingOf(sd(c).s).some((x) => x.data)).length;
   const needEye = partial.filter((c) => missingOf(sd(c).s).some((x) => !x.data)).length;
-  const head = <tr><th>KOC</th><th>Điểm phù hợp</th><th>Theo nhóm</th><th>Kết luận</th><th>Tone khớp brand</th><th>Việc còn lại</th><th /></tr>;
-  const row = (c: MatchCandidate) => {
+  const linked = batches.filter((x) => x.briefId === b.id);
+  const slots = parseSlots(b.slots);
+  const quote = (c: MatchCandidate) => ((c.declare ?? {}) as Declare).quote;
+  const head = (tick: boolean) => <tr>{tick && <th className="w-8"><SelectAll /></th>}<th>KOC</th><th>Điểm phù hợp</th><th>Theo nhóm</th><th>Kết luận</th><th>Giá KOC báo</th><th>Tone khớp brand</th><th>Việc còn lại</th><th /></tr>;
+  const row = (c: MatchCandidate, tick: boolean) => {
     const { d, s } = sd(c);
     const left = missingOf(s).length;
+    const q = quote(c), cap = capOf(slots, c.kl);
     return (
       <tr key={c.id} className="align-top">
+        {tick && <td><input type="checkbox" name="cid" value={c.id} aria-label={`Tick @${c.handle}`} /></td>}
         <td><KocCell href={pop(c.id, 'detail')} handle={c.handle} platform={c.platform} d={d} kocId={c.kocId} /><div className="mt-0.5"><StageChip stage={c.stage} /></div></td>
         <td><Total score={s} /></td>
         <td><GroupStrip score={s} /></td>
         <td>{left ? <span className="text-xs text-ink-3">—</span> : <TierChip score={s} />}</td>
+        <td className="text-xs whitespace-nowrap tabular-nums">{q ? <>{fmtVnd(q)}{cap && q > cap ? <div className="text-critical">Vượt {c.kl} ≈ {fmtVndShort(cap)}</div> : null}</> : <span className="text-ink-3">Chưa có giá</span>}</td>
         <td><ToneCell manual={c.manual} /></td>
         <td><MissingCell s={s} /></td>
         <td><Act>{left ? <Link href={pop(c.id, 'score')} scroll={false} className={`${sm} btn-primary`}>Chấm điểm</Link> : <Link href={pop(c.id, 'score')} scroll={false} className={sm}>Sửa điểm</Link>}<Link href={pop(c.id, 'calc')} scroll={false} className="link text-xs">Phân tích</Link></Act></td>
@@ -663,148 +743,79 @@ async function Scoring({ b, pop }: Ctx) {
       {!rows.length && <p className="rounded-lg border border-dashed border-line bg-surface px-5 py-10 text-center text-ink-3">Chưa có KOC nào được chọn. Chọn KOC ở bước 3 trước.</p>}
       {rows.length > 0 && <>
         <section className="mb-4 grid gap-2 sm:grid-cols-4">
-          <div className="rounded-lg border border-line bg-surface px-4 py-3 sm:col-span-2">
-            <div className="flex items-baseline justify-between"><span className="text-xs text-ink-3">Đủ tiêu chí</span><span className="text-lg font-semibold tabular-nums">{full.length} / {rows.length} KOC</span></div>
-            <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-sunken"><div className="h-full rounded-full bg-positive" style={{ width: `${(full.length / rows.length) * 100}%` }} /></div>
-            <p className="mt-1.5 text-2xs text-ink-3">Chỉ duyệt KOC đủ tiêu chí. <Link href="/scoring" className="link">Cơ chế tính điểm</Link></p>
+          <div className="rounded-lg border border-line bg-surface px-4 py-3">
+            <div className="flex items-baseline justify-between"><span className="text-xs text-ink-3">Đủ tiêu chí</span><span className="text-lg font-semibold tabular-nums">{full.length} / {open.length} KOC</span></div>
+            <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-sunken"><div className="h-full rounded-full bg-positive" style={{ width: `${open.length ? (full.length / open.length) * 100 : 0}%` }} /></div>
+            <p className="mt-1.5 text-2xs text-ink-3">Chỉ đẩy được KOC đủ tiêu chí. <Link href="/scoring" className="link">Cơ chế tính điểm</Link></p>
           </div>
           <div className="rounded-lg border border-critical/30 bg-critical-soft/30 px-4 py-3"><div className="text-xs text-ink-3">Thiếu dữ liệu</div><div className="text-lg font-semibold tabular-nums">{needData} KOC</div><div className="text-2xs text-ink-3">Nguồn: TikTok Shop Affiliate, KOC cung cấp</div></div>
-          <div className="rounded-lg border border-warning/30 bg-warning-soft/40 px-4 py-3"><div className="text-xs text-ink-3">Chờ Booker chấm</div><div className="text-lg font-semibold tabular-nums">{needEye} KOC</div><div className="text-2xs text-ink-3">Tone, độ ổn định view, nội dung video</div></div>
+          <div className="rounded-lg border border-warning/30 bg-warning-soft/40 px-4 py-3"><div className="text-xs text-ink-3">Chờ Booker chấm</div><div className="text-lg font-semibold tabular-nums">{needEye} KOC</div><div className="text-2xs text-ink-3">Tone, hook, kỹ thuật hình &amp; tiếng</div></div>
+          <div className="rounded-lg border border-positive/40 bg-positive-soft/40 px-4 py-3"><div className="text-xs text-ink-3">Đã đẩy sang Listing</div><div className="text-lg font-semibold tabular-nums">{pushed.length} KOC</div><div className="text-2xs text-ink-3">{slots.length ? slots.map((x) => `${x.kl} ${pushed.filter((c) => c.kl === x.kl).length}/${x.count}`).join(' · ') : 'Đợt chưa ghi số KOC theo cấp'}</div></div>
         </section>
-        <Panel title={<>Chưa đủ tiêu chí <span className="text-[13px] font-normal text-ink-3">· {partial.length} KOC </span></>}>
+        <Panel title={<>Chưa đủ tiêu chí <span className="text-[13px] font-normal text-ink-3">· {partial.length} KOC</span></>}>
           <p className="mb-2 text-xs text-ink-3">Theo nhóm: Brand · Tệp · Xem · Bán · Video · Giá (cao theo điểm 1–5; xám: chưa có điểm).</p>
-          <div className="overflow-x-auto"><table className="tbl"><thead>{head}</thead><tbody>{partial.map(row)}{!partial.length && <Empty cols={7} />}</tbody></table></div>
+          <div className="overflow-x-auto"><table className="tbl"><thead>{head(false)}</thead><tbody>{partial.map((c) => row(c, false))}{!partial.length && <Empty cols={8} />}</tbody></table></div>
         </Panel>
-        <Panel title={<>Đủ tiêu chí <span className="text-[13px] font-normal text-ink-3">· {full.length} KOC</span></>}>
-          <div className="overflow-x-auto"><table className="tbl"><thead>{head}</thead><tbody>{full.map(row)}{!full.length && <Empty cols={7} />}</tbody></table></div>
+        <Panel title={<>Đủ tiêu chí: tick để đẩy sang Listing <span className="text-[13px] font-normal text-ink-3">· {full.length} KOC</span></>}>
+          <form action={pushToListing}>
+            <input type="hidden" name="briefId" value={b.id} />
+            {full.length > 0 && (
+              <div className="mb-3 flex flex-wrap items-end gap-2 rounded-md border border-accent/30 bg-accent-soft/40 px-3 py-2">
+                <label className="min-w-56 flex-1">
+                  <span className="label">Đưa vào đợt listing</span>
+                  <select name="batchId" defaultValue={linked[0]?.id ?? 'new'} className="input h-8">
+                    <option value="new">+ Tạo đợt listing mới</option>
+                    {batches.map((x) => <option key={x.id} value={x.id}>{x.name} · {x.month} ({x._count.items} KOC)</option>)}
+                  </select>
+                </label>
+                <label className="min-w-56 flex-1"><span className="label">Tên đợt mới (khi tạo mới)</span><input name="name" defaultValue={b.name} className="input h-8" /></label>
+                <button className="btn btn-primary h-8 px-3 text-xs">Đẩy KOC đã tick sang Listing</button>
+              </div>
+            )}
+            <div className="overflow-x-auto"><table className="tbl"><thead>{head(true)}</thead><tbody>{full.map((c) => row(c, true))}{!full.length && <Empty cols={9} />}</tbody></table></div>
+          </form>
         </Panel>
+        {pushed.length > 0 && (
+          <Panel title={<>Đã đẩy sang Listing <span className="text-[13px] font-normal text-ink-3">· {pushed.length} KOC</span></>}
+            action={can(me, 'data.export') ? <div className="flex flex-wrap gap-2"><a href={`/matching/${b.id}/export`} className="btn h-8 px-3 text-xs">Tải Excel gửi brand</a><a href={`/matching/${b.id}/export?all=1`} className="btn h-8 px-3 text-xs">Tải Excel nội bộ</a></div> : undefined}>
+            {linked.length > 0 && <p className="mb-2 text-[13px]">Đợt listing: {linked.map((x, k) => <span key={x.id}>{k > 0 && ', '}<Link href={`/listing/${x.id}`} className="link">{x.name}</Link> ({x._count.items} KOC)</span>)}</p>}
+            <form action={pushToListing}>
+              <input type="hidden" name="briefId" value={b.id} />
+              <div className="overflow-x-auto"><table className="tbl"><tbody>
+                {pushed.map((c) => { const { d, s } = sd(c); return (
+                  <tr key={c.id} className="align-top">
+                    <td><KocCell href={pop(c.id, 'detail')} handle={c.handle} platform={c.platform} d={d} kocId={c.kocId} /></td>
+                    <td><Total score={s} /></td><td><TierChip score={s} /></td>
+                    <td className="text-xs tabular-nums">{quote(c) ? fmtVnd(quote(c)) : '—'}</td>
+                    <td className="text-xs text-ink-3">{c.approvedAt ? `Đẩy ${fmtDate(c.approvedAt)}` : ''}</td>
+                    <td><Act><button name="row" value={`return|${c.id}`} className="link text-xs">Đưa về</button><Link href={pop(c.id, 'calc')} scroll={false} className="link text-xs">Phân tích</Link></Act></td>
+                  </tr>
+                ); })}
+              </tbody></table></div>
+            </form>
+          </Panel>
+        )}
       </>}
     </>
   );
 }
 
-// ---------------------------------------------------------------- Bước 6. Lead B2C duyệt + đẩy sang Listing
-async function Approve({ b, me, n, page, pop, listParams, sp }: Ctx) {
-  const [{ rows, total }, fill, quoted, batches] = await Promise.all([
-    listPage(b, sp, page), slotFill(b, ['APPROVED']),
-    db.matchCandidate.findMany({ where: { briefId: b.id, stage: { in: ['CONFIRMED', 'APPROVED'] } }, select: { stage: true, declare: true, data: true, score: true } }),
-    db.listingBatch.findMany({ where: { OR: [{ briefId: b.id }, ...(b.brand ? [{ brand: b.brand, briefId: null, NOT: { id: { startsWith: 'lark-' } } }] : [])] }, orderBy: { updatedAt: 'desc' }, take: 20, select: { id: true, name: true, month: true, briefId: true, _count: { select: { items: true } } } }),
-  ]);
-  const approved = quoted.filter((c) => c.stage === 'APPROVED');
-  const sum = (list: typeof quoted) => list.reduce((s, c) => s + (((c.declare ?? {}) as Declare).quote ?? 0), 0);
-  const gmv = (list: typeof quoted) => list.reduce((s, c) => { const m = ((c.data ?? {}) as CandData).metrics; return s + (m?.medianViews && m.gpm ? (m.medianViews * m.gpm) / 1000 : 0); }, 0);
-  const allowed = can(me, 'match.approve');
-  const over = b.feeCap ? quoted.filter((c) => (((c.declare ?? {}) as Declare).quote ?? 0) > b.feeCap!).length : 0;
-  const waiting = n.CONFIRMED ?? 0, approvedN = n.APPROVED ?? 0;
-  const ready = quoted.filter((c) => c.stage === 'CONFIRMED' && (c.score as ScoreResult | null)?.complete).length;
-  const linked = batches.filter((x) => x.briefId === b.id);
-  return (
-    <>
-      <Todo briefId={b.id} step={6} />
-      <section className={`mb-4 rounded-lg border px-5 py-4 ${approvedN ? 'border-positive/40 bg-positive-soft/40' : 'border-line bg-surface'}`}>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold">Đẩy KOC đã duyệt sang Listing</h2>
-            <p className="text-[13px] text-ink-2">{approvedN ? `${approvedN} KOC đã duyệt, sẵn sàng đẩy sang Listing để gửi brand chọn.` : 'Chưa có KOC nào được duyệt. Lead duyệt ở bảng bên dưới trước.'}</p>
-            {linked.length > 0 && <p className="mt-1 text-[13px]">Đã đẩy sang: {linked.map((x, i) => <span key={x.id}>{i > 0 && ', '}<Link href={`/listing/${x.id}`} className="link">{x.name}</Link> ({x._count.items} KOC)</span>)}</p>}
-          </div>
-          {can(me, 'data.export') && approvedN > 0 && <div className="flex flex-wrap gap-2"><a href={`/matching/${b.id}/export`} className="btn h-8 px-3 text-xs">Tải Excel gửi brand</a><a href={`/matching/${b.id}/export?all=1`} className="btn h-8 px-3 text-xs">Tải Excel nội bộ</a></div>}
-        </div>
-        {approvedN > 0 && (
-          <form action={toListing} className="mt-3 flex flex-wrap items-end gap-2">
-            <input type="hidden" name="briefId" value={b.id} />
-            <label className="min-w-56 flex-1">
-              <span className="label">Đưa vào đợt listing</span>
-              <select name="batchId" defaultValue={linked[0]?.id ?? 'new'} className="input">
-                <option value="new">+ Tạo đợt listing mới</option>
-                {batches.map((x) => <option key={x.id} value={x.id}>{x.name} · {x.month}</option>)}
-              </select>
-            </label>
-            <label className="min-w-56 flex-1"><span className="label">Tên đợt mới (khi tạo mới)</span><input name="name" defaultValue={b.name} className="input" /></label>
-            <button className="btn btn-primary">Đẩy {approvedN} KOC sang Listing</button>
-          </form>
-        )}
-      </section>
-      <Panel title="Tổng quan trước khi duyệt">
-        <dl className="grid gap-x-6 gap-y-3 text-[13px] sm:grid-cols-2 lg:grid-cols-4">
-          <div><dt className="text-xs text-ink-3">Số KOC đã duyệt theo cấp</dt><dd className="mt-1"><Slots fill={fill} label="đã duyệt" /></dd></div>
-          <div><dt className="text-xs text-ink-3">Chi phí đã duyệt / ngân sách</dt><dd className="font-semibold">{fmtVndShort(sum(approved))} / {b.budget ? fmtVndShort(b.budget) : '—'}</dd><dd className="text-xs text-ink-3">Gồm thuế TNCN ~{fmtVndShort(sum(approved) / FEE_DIVISOR)} · chờ duyệt {fmtVndShort(sum(quoted) - sum(approved))}</dd></div>
-          <div><dt className="text-xs text-ink-3">GMV dự kiến / mục tiêu</dt><dd className="font-semibold">{fmtVndShort(gmv(approved))} / {b.gmvTarget ? fmtVndShort(b.gmvTarget) : '—'}</dd><dd className="text-xs text-ink-3">Ước tính từ view và GMV / 1.000 view của từng KOC</dd></div>
-          <div><dt className="text-xs text-ink-3">KOC báo giá vượt phí tối đa</dt><dd className={`font-semibold ${over ? 'text-critical' : ''}`}>{b.feeCap ? over : '—'}</dd></div>
-        </dl>
-      </Panel>
-      <Panel title={<>Lead B2C duyệt KOC <span className="text-[13px] font-normal text-ink-3">· {waiting} chờ duyệt · {approvedN} đã duyệt</span></>}>
-        <p className="mb-2 text-xs text-ink-3">Chỉ duyệt KOC đủ tiêu chí.</p>
-        <FilterBar briefId={b.id} f={sp} step={6} />
-        {!allowed && <p className="mb-2 rounded-md bg-warning-soft px-3 py-2 text-[13px] text-warning">Bạn chỉ xem được. Duyệt cần quyền "Duyệt list KOC" (Lead B2C).</p>}
-        {!waiting && !approvedN && <p className="mb-2 rounded-md bg-sunken px-3 py-2 text-[13px] text-ink-2">Chưa có KOC nào chờ duyệt. KOC có giá (bước 4) sẽ hiện ở đây.</p>}
-        <form action={approve}>
-          <input type="hidden" name="briefId" value={b.id} />
-          {allowed && waiting > 0 && (
-            <div className="mb-2 flex flex-wrap items-center justify-end gap-2">
-              {ready < waiting && <span className="text-xs text-critical">{waiting - ready} KOC chưa đủ điểm (còn mục chưa nhập / chưa chấm): chưa duyệt được.</span>}
-              <button name="action" value="all" disabled={!ready} className="btn btn-primary h-8 px-3 text-xs">Duyệt toàn bộ ({ready} KOC)</button>
-            </div>
-          )}
-          <div className="overflow-x-auto">
-            <table className="tbl">
-              <thead><tr><th>KOC</th><th>Điểm phù hợp · kết luận</th><th>Theo nhóm</th><th>Giá · chi phí / view</th><th className="text-right" title="Ước tính: view trung bình × GMV / 1.000 view của kênh">GMV dự kiến / video</th><th>Mạnh · yếu</th><th /></tr></thead>
-              <tbody>
-                {rowsWithDivider(rows, 6, 7, (c, dim) => {
-                  const { d, s } = sd(c);
-                  const st = c.stage as Stage;
-                  const left = missingOf(s).length;
-                  const dc = (c.declare ?? {}) as Declare;
-                  const m = d.metrics;
-                  const gmv = m?.medianViews && m.gpm ? (m.medianViews * m.gpm) / 1000 : null;
-                  const decided = st === 'CONFIRMED' || st === 'APPROVED';
-                  return (
-                    <tr key={c.id} className={`align-top ${dim}`}>
-                      <td><KocCell href={pop(c.id, 'detail')} handle={c.handle} platform={c.platform} d={d} kocId={c.kocId} /><div className="mt-0.5"><StageChip stage={st} /></div></td>
-                      <td className="text-xs">{decided ? <><Total score={s} /><div className="mt-1">{left ? <span className="text-ink-3">Thiếu {left} tiêu chí</span> : <TierChip score={s} />}</div><div className="mt-1 whitespace-nowrap">Tone: <ToneCell manual={c.manual} /></div></> : <><Total score={s} /><div className="mt-1"><Why c={c} /></div></>}</td>
-                      <td><GroupStrip score={s} /></td>
-                      <td className="text-xs whitespace-nowrap">{dc.quote ? <><b className="text-[13px] tabular-nums">{fmtVnd(dc.quote)}</b><div className="mt-1"><CpvTag score={s} price={dc.quote} views={m?.medianViews} /></div></> : <span className="text-ink-3">Chưa có giá</span>}{b.feeCap && dc.quote && dc.quote > b.feeCap ? <div className="text-critical">Vượt phí tối đa</div> : null}</td>
-                      <td className="text-right text-xs whitespace-nowrap tabular-nums">{gmv ? fmtVndShort(gmv) : '—'}</td>
-                      <td className="max-w-52 text-2xs">
-                        {decided && s?.strengths?.[0] ? <div className="text-positive">+ {s.strengths[0]}</div> : null}
-                        {decided && s?.weaknesses?.[0] ? <div className="text-critical">− {s.weaknesses[0]}</div> : null}
-                      </td>
-                      <td>
-                        <Act>
-                          {allowed && st === 'CONFIRMED' && <>
-                            {!left
-                              ? <button name="row" value={`approve|${c.id}`} className={`${sm} btn-primary`}>Duyệt</button>
-                              : <Link href={pop(c.id, 'score')} scroll={false} className={sm} title="Cần đủ tiêu chí để duyệt">Bổ sung điểm</Link>}
-                            <Link href={pop(c.id, 'reject')} scroll={false} className={sm}>Loại</Link>
-                          </>}
-                          {allowed && st === 'APPROVED' && <button name="row" value={`return|${c.id}`} className="link text-xs">Bỏ duyệt</button>}
-                          {decided && <Link href={pop(c.id, 'calc')} scroll={false} className="link text-xs">Phân tích</Link>}
-                          <Link href={pop(c.id, 'detail')} scroll={false} className="link text-xs">Chi tiết</Link>
-                        </Act>
-                      </td>
-                    </tr>
-                  );
-                })}
-                {!rows.length && <Empty cols={7} />}
-              </tbody>
-            </table>
-          </div>
-        </form>
-        <Pager params={listParams} page={page} perPage={PER} total={total} />
-      </Panel>
-    </>
-  );
-}
-
-// ---------------------------------------------------------------- Bước 7. Sau khi air
+// ---------------------------------------------------------------- Bước 6. Sau khi air
 /** GMV 30 ngày sau air của cả đợt (mọi KOC đã duyệt) so với mục tiêu GMV, chi phí và ROI cả đợt. */
-function GmvProgress({ bookings, target }: { bookings: { cost: number | null; extra: unknown; dwh: unknown }[]; target: number | null }) {
+/** Số TikTok 30 ngày sau air cho từng mục tiêu Key metrics (null = video không có số này: Orders, Visitors, Unique impressions chỉ có theo shop). */
+const KPI_ACTUAL: Record<string, (d: DwhResult) => number | undefined> = {
+  items: (d) => d.items, skuOrders: (d) => d.orders, customers: (d) => d.customers, impressions: (d) => d.impressions,
+};
+function GmvProgress({ bookings, target, kpi }: { bookings: { cost: number | null; extra: unknown; dwh: unknown }[]; target: number | null; kpi: Partial<Record<KpiKey, number>> }) {
   const rs = bookings.map(airResult);
   const gmv = rs.reduce((s, x) => s + (x.gmv ?? 0), 0);
   const cost = bookings.reduce((s, x) => s + (x.cost ?? 0), 0);
   const tk = rs.filter((x) => x.src === 'TikTok').length;
   const done = target ? gmv / target : null;
+  const dwh = bookings.map((x) => x.dwh as DwhResult | null).filter((d): d is DwhResult => !!d?.rows);
+  const targets = KPI.filter((k) => kpi[k.key]);
   return (
+    <>
     <div className="mb-3 grid gap-x-6 gap-y-2 rounded-md border border-line px-4 py-3 text-[13px] sm:grid-cols-3">
       <div>
         <div className="text-xs text-ink-3">GMV 30 ngày sau air{target ? ' / mục tiêu' : ''}</div>
@@ -815,6 +826,29 @@ function GmvProgress({ bookings, target }: { bookings: { cost: number | null; ex
       <div><div className="text-xs text-ink-3">Chi phí booking</div><div className="font-semibold tabular-nums">{fmtVndShort(cost)}</div><div className="text-2xs text-ink-3">{bookings.length} booking · {tk} có số TikTok</div></div>
       <div><div className="text-xs text-ink-3">ROI cả đợt (GMV ÷ chi phí)</div><div className="font-semibold tabular-nums">{cost ? `${(gmv / cost).toFixed(2).replace('.', ',')} lần` : '—'}</div></div>
     </div>
+    {targets.length > 0 && (
+      <div className="mb-3 overflow-x-auto">
+        <table className="tbl max-w-3xl">
+          <thead><tr><th>Mục tiêu sau air</th><th className="text-right">Thực tế (TikTok, 30 ngày)</th><th className="text-right">Mục tiêu</th><th className="w-40">Đạt</th></tr></thead>
+          <tbody>
+            {targets.map((k) => {
+              const f = KPI_ACTUAL[k.key];
+              const v = f ? dwh.reduce((s, d) => s + (f(d) ?? 0), 0) : null;
+              const r = v != null ? v / kpi[k.key]! : null;
+              return (
+                <tr key={k.key}>
+                  <td>{k.label}</td>
+                  <td className="text-right tabular-nums">{v != null ? fmtNum(v) : <span className="text-xs text-ink-3" title="Số này chỉ có theo shop trên Seller Center, không tách được theo video KOC">Không có theo video</span>}</td>
+                  <td className="text-right tabular-nums">{fmtNum(kpi[k.key])}</td>
+                  <td>{r != null && <div className="flex items-center gap-2"><div className="h-1.5 flex-1 overflow-hidden rounded-full bg-sunken"><div className={`h-full ${r >= 1 ? 'bg-positive' : 'bg-accent'}`} style={{ width: `${Math.min(100, r * 100)}%` }} /></div><span className="text-xs tabular-nums">{fmtPct(r, 0)}</span></div>}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    )}
+    </>
   );
 }
 
@@ -834,17 +868,17 @@ async function AfterAir({ b, n, page, pop, listParams, sp }: Ctx) {
   ]);
   return (
     <>
-      <Todo briefId={b.id} step={7} />
+      <Todo briefId={b.id} step={6} />
       <Panel title="Kết quả sau khi air">
-        <FilterBar briefId={b.id} f={sp} step={7} />
-        <Summary step={7} n={n} label="KOC đã book" />
-        <GmvProgress bookings={bookings} target={b.gmvTarget} />
+        <FilterBar briefId={b.id} f={sp} step={6} />
+        <Summary step={6} n={n} label="KOC đã book" />
+        <GmvProgress bookings={bookings} target={b.gmvTarget} kpi={parseKpi(b.kpi)} />
         <p className="mb-2 text-xs text-ink-3">View, GMV 30 ngày sau air lấy từ TikTok (DWH) theo đúng video trong link air. Booking chưa có số TikTok thì lấy số team điền trên Lark. ROI = GMV ÷ chi phí. Kết quả ghi lại được dùng cho lần chấm sau.</p>
         <div className="overflow-x-auto">
           <table className="tbl">
             <thead><tr><th>KOC</th><th>Job / booking</th><th className="text-right">View 30 ngày</th><th className="text-right">GMV mỗi video</th><th className="text-right">Chi phí / view</th><th className="text-right">ROI</th><th>Kết quả</th><th /></tr></thead>
             <tbody>
-              {rowsWithDivider(rows, 7, 8, (c, dim) => {
+              {rowsWithDivider(rows, 6, 8, (c, dim) => {
                 const { d } = sd(c);
                 const on = c.stage === 'APPROVED';
                 const js = jobs.filter((j) => j.kocId === c.kocId);

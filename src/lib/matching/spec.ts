@@ -3,16 +3,15 @@
 // trọng số theo kênh, thang kết luận, tiêu chí riêng Threads. Chỉ là dữ liệu; cách tính ở engine.ts.
 // Doc chỉ cho mốc 1 / 3 / 5 điểm; khoảng giữa hai mốc (vd view rate 5–10%) được 2 hoặc 4 điểm.
 
-// Luồng 7 bước (feedback B2C 27/11/2026): gộp tìm + lọc tự động; gộp chọn liên hệ + hỏi giá; duyệt + đẩy sang Listing cùng một bước.
+// Luồng 6 bước (feedback B2C 01/12/2026): bỏ bước Lead duyệt; B2C tick KOC đủ tiêu chí ở bước 5 và đẩy thẳng sang Listing.
 // title: tên bước; todo: việc cần làm (ô "Việc cần làm" đầu bước).
 export const STEPS = [
   { n: 1, title: 'Nhập yêu cầu', hint: 'Brand, sản phẩm, số KOC, thời gian air, yêu cầu nội dung', todo: 'Kiểm tra yêu cầu đợt (hoặc dùng AI đọc brief), sau đó chọn "Tìm KOC".' },
   { n: 2, title: 'Tìm & Lọc KOC', hint: 'Tập KOC tìm được và lọc theo dữ liệu', todo: 'Xem kết quả tìm và lý do loại; dùng bộ lọc để thu hẹp tập KOC. Chọn KOC ở bước 3.' },
-  { n: 3, title: 'Kiểm tra nội dung', hint: 'Xem kênh, chọn hoặc loại', todo: 'Xem kênh và video nổi bật. KOC phù hợp: "Chọn". Không phù hợp: "Loại" kèm lý do.' },
-  { n: 4, title: 'Hỏi giá KOC', hint: 'Liên hệ, ghi giá và cam kết', todo: 'Liên hệ KOC đã chọn, ghi giá và cam kết qua "Nhập giá".' },
-  { n: 5, title: 'Chấm điểm', hint: 'Bổ sung dữ liệu, Booker chấm', todo: 'Bổ sung dữ liệu còn thiếu và chấm các tiêu chí Booker. Đủ tiêu chí → điểm chính thức.' },
-  { n: 6, title: 'Lead B2C duyệt', hint: 'Duyệt và chuyển sang Listing', todo: 'Lead duyệt hoặc loại từng KOC (hoặc duyệt toàn bộ KOC đủ tiêu chí), sau đó chuyển sang Listing.' },
-  { n: 7, title: 'Sau khi air', hint: 'Ghi kết quả hợp tác', todo: 'Ghi kết quả từng KOC: KPI, tiến độ và quyết định cho lần sau.' },
+  { n: 3, title: 'Kiểm tra nội dung', hint: 'Xem kênh, chọn hoặc loại', todo: 'Xem kênh và video của KOC đề xuất. KOC phù hợp: "Chọn". Không phù hợp: "Loại".' },
+  { n: 4, title: 'Hỏi giá KOC', hint: 'Liên hệ, ghi giá và cam kết', todo: 'Liên hệ KOC đã chọn, nhập giá và cam kết ngay trên bảng rồi bấm "Lưu giá".' },
+  { n: 5, title: 'Chấm điểm & chọn', hint: 'Bổ sung dữ liệu, Booker chấm, đẩy sang Listing', todo: 'Bổ sung dữ liệu, chấm các tiêu chí Booker. Tick KOC đủ tiêu chí rồi đẩy sang Listing.' },
+  { n: 6, title: 'Sau khi air', hint: 'Ghi kết quả hợp tác', todo: 'Xem kết quả so với mục tiêu, ghi kết quả từng KOC: KPI, tiến độ và quyết định cho lần sau.' },
 ] as const;
 
 /**
@@ -20,7 +19,7 @@ export const STEPS = [
  * và xếp xuống dưới (OUT = không khớp bộ lọc pool, vẫn giữ để xem).
  */
 export const STAGES = {
-  APPROVED: 'Đã duyệt',
+  APPROVED: 'Đã đẩy Listing',
   CONFIRMED: 'Đã báo giá',
   SHORTLIST: 'Đang hỏi giá',
   POOL: 'Đang xét',
@@ -33,11 +32,10 @@ export type Stage = keyof typeof STAGES;
 export const STAGE_ORDER = Object.keys(STAGES) as Stage[];
 /** KOC "được chọn" ở từng bước (lên đầu, không mờ); còn lại xếp dưới. */
 export const STEP_PICKED: Record<number, Stage[]> = {
-  2: ['APPROVED', 'CONFIRMED', 'SHORTLIST', 'POOL'], 3: ['APPROVED', 'CONFIRMED', 'SHORTLIST'], 4: ['APPROVED', 'CONFIRMED'], 5: ['APPROVED', 'CONFIRMED'],
-  6: ['APPROVED'], 7: ['APPROVED'],
+  2: ['APPROVED', 'CONFIRMED', 'SHORTLIST', 'POOL'], 3: ['APPROVED', 'CONFIRMED', 'SHORTLIST'], 4: ['APPROVED', 'CONFIRMED'], 5: ['APPROVED'], 6: ['APPROVED'],
 };
 /** KOC đang chờ thao tác ở bước (chưa qua nhưng không làm mờ). */
-export const STEP_WORKING: Record<number, Stage[]> = { 3: ['POOL'], 4: ['SHORTLIST'], 5: ['SHORTLIST'], 6: ['CONFIRMED'] };
+export const STEP_WORKING: Record<number, Stage[]> = { 3: ['POOL'], 4: ['SHORTLIST'], 5: ['SHORTLIST', 'CONFIRMED'] };
 export const STAGE_TONE: Record<Stage, string> = {
   KO: 'bg-critical-soft text-critical', POOL: 'bg-sunken text-ink-2', SHORTLIST: 'bg-accent-soft text-accent', OUT: 'bg-sunken text-ink-3',
   CONFIRMED: 'bg-warning-soft text-warning', APPROVED: 'bg-positive-soft text-positive', REJECTED: 'bg-critical-soft text-critical',
@@ -79,10 +77,10 @@ export const koLabel = (code: string) => (code in KO ? KO[code as KoCode].label 
 export const CONTENT_CHECKS = ['K1', 'K2', 'K3', 'K4', 'K5', 'K8', 'K11'] as const;
 export type ContentCheck = (typeof CONTENT_CHECKS)[number];
 
-export const CHANNELS = ['TikTok', 'Shopee', 'FB-IG', 'Threads'] as const;
+export const CHANNELS = ['TikTok', 'Shopee', 'Facebook', 'Instagram', 'Threads'] as const;
 export type Channel = (typeof CHANNELS)[number];
 /** Kênh của đợt → nền tảng của KOC / creator. */
-export const CHANNEL_PLATFORMS: Record<Channel, string[]> = { TikTok: ['TikTok'], Shopee: ['Shopee'], 'FB-IG': ['Facebook', 'Instagram'], Threads: ['Threads'] };
+export const CHANNEL_PLATFORMS: Record<Channel, string[]> = { TikTok: ['TikTok'], Shopee: ['Shopee'], Facebook: ['Facebook'], Instagram: ['Instagram'], Threads: ['Threads'] };
 export const OBJECTIVES = ['Convert', 'Awareness'] as const;
 export const OBJECTIVE_LABEL: Record<string, string> = { Convert: 'Bán hàng', Awareness: 'Tăng nhận diện' };
 
@@ -95,7 +93,8 @@ export const GROUP_LABEL: Record<Group, string> = {
 export const WEIGHTS: Record<Channel, Record<Group, number>> = {
   TikTok: { G0: 20, A: 15, B: 5, C: 35, D: 10, E: 15 },
   Shopee: { G0: 20, A: 15, B: 3, C: 37, D: 10, E: 15 },
-  'FB-IG': { G0: 20, A: 15, B: 5, C: 35, D: 10, E: 15 },
+  Facebook: { G0: 20, A: 15, B: 5, C: 35, D: 10, E: 15 },
+  Instagram: { G0: 20, A: 15, B: 5, C: 35, D: 10, E: 15 },
   Threads: { G0: 20, A: 15, B: 5, C: 35, D: 10, E: 15 },
 };
 
@@ -114,14 +113,12 @@ export const CRITERIA: Criterion[] = [
   { id: 'A3', group: 'A', label: 'Tone khớp brand', measure: 'Mức phù hợp phong cách kênh với brand (AI gợi ý, Booker quyết định)', scale: ['Lệch tone', 'Trung tính', 'Có thể là gương mặt brand'] },
   { id: 'B1', group: 'B', label: 'Tỉ lệ xem (view ÷ follower)', measure: 'View trung bình ÷ follower', scale: ['< 5%', '10–20%', '> 30%'], auto: true, notChannels: ['Threads'] },
   { id: 'B2', group: 'B', label: 'Tỉ lệ tương tác', measure: '(like + comment + share) ÷ view', scale: ['< 2%', '4–6%', '> 8%'], auto: true, notChannels: ['Threads'] },
-  { id: 'B3', group: 'B', label: 'Độ ổn định view', measure: 'Số video đạt ≥ 50% view trung bình trong 10 video gần nhất', scale: ['≤ 4/10', '6–7/10', '≥ 8/10'], notChannels: ['Threads'] },
   { id: 'TB1', group: 'B', label: 'View TB 10 bài gần nhất', measure: 'Threads: view trung bình 10 bài gần nhất', scale: ['< 200', '200–500', '> 1.000'], channels: ['Threads'] },
   { id: 'TB2', group: 'B', label: 'ER Threads', measure: 'Reply + repost trung bình mỗi bài', scale: ['Ít reply, không repost', 'Reply đều', 'Reply dài, tranh luận, repost'], channels: ['Threads'] },
   { id: 'TB3', group: 'B', label: 'View bài cao nhất 30 ngày', measure: 'Threads: view bài cao nhất trong 30 ngày', scale: ['Chưa có bài > 2K', 'Có bài 5K–10K', 'Có bài > 10K'], channels: ['Threads'] },
   { id: 'C1', group: 'C', label: 'GMV mỗi video gắn giỏ', measure: 'GMV 30 ngày ÷ số video gắn giỏ, so với mức chuẩn cùng cấp KOC', scale: ['< 50%', '80–120%', '> 150%'], auto: true },
   { id: 'C2', group: 'C', label: 'Đã làm với UpBase', measure: 'Số video đã làm với UpBase và GMV 30 ngày', scale: ['Chưa từng', '1–3 video', '> 3 video, có đơn tốt'], auto: true },
   { id: 'D1', group: 'D', label: 'Hook & storytelling', measure: 'Mở đầu, cách lồng sản phẩm và lời kêu gọi (5 video gần nhất)', scale: ['Đọc QC khô', 'Có hook, lồng được SP', 'Hook mạnh, lồng tự nhiên, CTA rõ'], notChannels: ['Threads'] },
-  { id: 'D2', group: 'D', label: 'Demo & USP', measure: 'Truyền tải đúng USP, demo thực tế, không nói quá', scale: ['Chung chung / claim quá', 'Đúng USP', 'Demo thuyết phục'] },
   { id: 'D3', group: 'D', label: 'Kỹ thuật hình & tiếng', measure: 'Ánh sáng, khung hình, âm thanh, phụ đề', scale: ['Kém', 'Ổn', 'Chuyên nghiệp'], notChannels: ['Threads'] },
   { id: 'TD1', group: 'D', label: 'Hook & kỹ thuật viết', measure: 'Threads: kể chuyện, quan điểm, trải nghiệm thật', scale: ['Văn mẫu QC', 'Tự nhiên', 'Cá tính rõ, tạo tranh luận'], channels: ['Threads'] },
   { id: 'TD3', group: 'D', label: 'Kỹ thuật hình', measure: 'Threads: ảnh thật, screenshot, SP thật', scale: ['Ảnh AI / stock', 'Ảnh thật', 'Ảnh trải nghiệm đúng ngữ cảnh'], channels: ['Threads'] },
@@ -284,12 +281,25 @@ export function parseRules(raw: unknown): BrandRules {
 }
 
 /** Nhu cầu số KOC theo vai trò × KL (I-32). */
-export type Slot = { kl: string; role: string; count: number };
+/** Số KOC cần cho một cấp và ngân sách dự kiến của cấp đó (₫). role: dữ liệu cũ, không còn nhập. */
+export type Slot = { kl: string; role: string; count: number; budget?: number };
 export function parseSlots(raw: unknown): Slot[] {
   return (Array.isArray(raw) ? raw : [])
     .filter((s) => s && typeof s === 'object' && KL_LEVELS.includes(s.kl) && Number.isInteger(s.count) && s.count > 0)
-    .map((s) => ({ kl: s.kl, role: typeof s.role === 'string' ? s.role : '', count: s.count }));
+    .map((s) => ({ kl: s.kl, role: typeof s.role === 'string' ? s.role : '', count: s.count, ...(Number.isInteger(s.budget) && s.budget > 0 ? { budget: s.budget } : {}) }));
 }
+/** Giá trần mỗi KOC của một cấp = ngân sách cấp ÷ số KOC cấp (thay "phí tối đa mỗi KOC"). */
+export const capOf = (slots: Slot[], kl: string | null) => { const s = slots.find((x) => x.kl === kl); return s?.budget ? Math.round(s.budget / s.count) : null; };
+
+/** Mục tiêu sau air của đợt (ngoài mục tiêu GMV), theo chỉ số Key metrics trên Seller Center. Đo bằng số TikTok 30 ngày sau air. */
+export const KPI = [
+  { key: 'items', label: 'Sản phẩm bán (Items sold)' }, { key: 'skuOrders', label: 'Đơn SKU (SKU orders)' }, { key: 'orders', label: 'Đơn hàng (Orders)' },
+  { key: 'customers', label: 'Khách hàng (Customers)' }, { key: 'visitors', label: 'Lượt truy cập (Visitors)' },
+  { key: 'impressions', label: 'Hiển thị sản phẩm (Product impressions)' }, { key: 'uniqueImpressions', label: 'Hiển thị duy nhất (Unique product impressions)' },
+] as const;
+export type KpiKey = (typeof KPI)[number]['key'];
+export const parseKpi = (raw: unknown): Partial<Record<KpiKey, number>> =>
+  Object.fromEntries(KPI.flatMap(({ key }) => { const v = (raw as Record<string, unknown> | null)?.[key]; return typeof v === 'number' && v > 0 ? [[key, v]] : []; }));
 
 /** Khai báo của KOC ở bước 6 (I-39 – I-41, I-52) và các mục nhóm 0 / Threads lấy từ đó. */
 export type Declare = {

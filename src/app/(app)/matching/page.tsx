@@ -4,7 +4,6 @@ import { db } from '@/lib/db';
 import { fmtDate, fmtNum } from '@/lib/format';
 import { requireUser } from '@/lib/auth/session';
 import { aiOn } from '@/lib/matching/ai';
-import { categoryOptions } from '@/lib/matching/data';
 import { OBJECTIVE_LABEL, STAGES, STAGE_TONE, STEPS, type Stage } from '@/lib/matching/spec';
 import { AiBriefBox, BriefForm } from './BriefForm';
 import { currentStep } from './parts';
@@ -13,7 +12,7 @@ import { currentStep } from './parts';
 export default async function MatchingPage({ searchParams }: { searchParams: Promise<{ new?: string }> }) {
   await requireUser();
   const sp = await searchParams;
-  const [briefs, counts, brands, categories, ai] = await Promise.all([
+  const [briefs, counts, brands, ai] = await Promise.all([
     db.matchBrief.findMany({
       where: { template: false },
       include: { createdBy: { select: { name: true } }, product: { select: { name: true } } },
@@ -21,7 +20,6 @@ export default async function MatchingPage({ searchParams }: { searchParams: Pro
     }),
     db.matchCandidate.groupBy({ by: ['briefId', 'stage'], _count: true }),
     sp.new ? db.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true, category: true } }) : [],
-    sp.new ? categoryOptions() : [],
     aiOn(),
   ]);
   const countOf = (briefId: string) => Object.fromEntries(counts.filter((c) => c.briefId === briefId).map((c) => [c.stage, c._count])) as Partial<Record<Stage, number>>;
@@ -77,7 +75,7 @@ export default async function MatchingPage({ searchParams }: { searchParams: Pro
         <Dialog title="Tạo đợt mới" closeHref="/matching" wide>
           {ai && <div className="mb-4"><AiBriefBox /></div>}
           <p className="mb-3 text-xs text-ink-3">{ai ? 'Hoặc tự điền:' : 'Điền yêu cầu của đợt.'} Thông tin cố định của brand (ngành, đối thủ, ngưỡng follower…) khai một lần ở Danh mục.</p>
-          <BriefForm brands={brands} products={[]} categories={categories} cancel="/matching" />
+          <BriefForm brands={brands} products={[]} cancel="/matching" />
         </Dialog>
       )}
     </>

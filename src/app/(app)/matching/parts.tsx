@@ -9,8 +9,8 @@ import { GROUP_LABEL, KO, koLabel, STAGES, STAGE_TONE, STEPS, type Manual, type 
 /** Bước đang làm của đợt, để mở đúng tab. */
 export function currentStep(b: { ranAt: Date | null }, n: Partial<Record<Stage, number>>) {
   if (!b.ranAt) return 1;
-  if (n.APPROVED) return 6;
-  if (n.CONFIRMED) return 5;
+  if (n.APPROVED && !n.CONFIRMED && !n.SHORTLIST) return 6;
+  if (n.CONFIRMED || n.APPROVED) return 5;
   if (n.SHORTLIST) return 4;
   if (n.POOL) return 3;
   return 2;
@@ -44,8 +44,8 @@ export function Stepper({ briefId, step, counts }: { briefId: string; step: numb
   );
 }
 
-/** Ô "Việc cần làm" đầu mỗi bước: một câu hướng dẫn, các nút chính, link sang bước sau. */
-export function Todo({ briefId, step, children }: { briefId: string; step: number; children?: React.ReactNode }) {
+/** Ô "Việc cần làm" đầu mỗi bước: một câu hướng dẫn, các nút chính, link sang bước sau (next={false}: không hiện), aside: nút phụ bên phải. */
+export function Todo({ briefId, step, next = true, aside, children }: { briefId: string; step: number; next?: boolean; aside?: React.ReactNode; children?: React.ReactNode }) {
   const s = STEPS[step - 1];
   return (
     <section className="mb-4 rounded-lg border border-accent/30 bg-accent-soft/40 px-4 py-3">
@@ -54,7 +54,10 @@ export function Todo({ briefId, step, children }: { briefId: string; step: numbe
           <h2 className="text-[13px] font-semibold text-accent">Bước {step}. {s.title}: việc cần làm</h2>
           <p className="mt-0.5 text-[13px] text-ink-2">{s.todo}</p>
         </div>
-        {step < STEPS.length && <Link href={`/matching/${briefId}?step=${step + 1}`} className="btn h-8 shrink-0 px-3 text-xs">Sang bước {step + 1}: {STEPS[step].title} →</Link>}
+        <div className="flex shrink-0 items-start gap-2">
+          {aside}
+          {next && step < STEPS.length && <Link href={`/matching/${briefId}?step=${step + 1}`} className="btn h-8 px-3 text-xs">Sang bước {step + 1}: {STEPS[step].title} →</Link>}
+        </div>
       </div>
       {children && <div className="mt-3 flex flex-wrap items-end gap-2">{children}</div>}
     </section>
@@ -214,6 +217,7 @@ export function Findings({ list, empty, hideInternal }: { list: Finding[]; empty
 export type CandData = {
   name?: string; avatarUrl?: string | null; niche?: string | null; kl?: string | null; klSource?: string | null; price?: number | null; priceSource?: string | null;
   metrics?: Metrics | null; bookings?: number; ratings?: number; kwHits?: string[];
+  like?: { v: number; seed: string }; // độ giống KOC brand chỉ định (0–100)
 };
 
 /** Ô KOC: ảnh, tên, ID kênh, cấp KOC; bấm mở chi tiết. */

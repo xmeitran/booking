@@ -8,8 +8,9 @@ import { RATING_TAGS } from '@/lib/koc/kocDirectory';
 import type { Finding, MetricField, Metrics, Part, ScoreResult } from '@/lib/matching/engine';
 import { topVideosOf } from '@/lib/matching/data';
 import { contentChecksFor } from '@/lib/matching/run';
+import { SRC } from '@/lib/matching/explain';
 import {
-  CONFIG_GAP, CONTENT_ERRORS, CRIT_INPUTS, criterion, DECISIONS, GROUP_LABEL, KL_LEVELS, KO, koLabel, METRIC_INPUTS, parseRules, REQUIRED_MANUAL, SELL_MIN, STALE_DAYS,
+  capOf, CONFIG_GAP, CONTENT_ERRORS, CRIT_INPUTS, criterion, DECISIONS, GROUP_LABEL, KL_LEVELS, KO, koLabel, METRIC_INPUTS, parseRules, parseSlots, REQUIRED_MANUAL, SELL_MIN, STALE_DAYS,
   type Declare, type KocMetrics, type Manual, type MetricKey, type Outcome,
 } from '@/lib/matching/spec';
 import { can, type Me } from '@/lib/auth/session';
@@ -19,7 +20,7 @@ import { ScoreExplain } from '../ScoreExplain';
 
 /** Mỗi popup chỉ hỏi đúng việc của nó: xem chi tiết, loại, giữ lại, nhập giá, chấm điểm, ghi kết quả sau air. */
 export type Mode = 'detail' | 'reject' | 'keep' | 'price' | 'score' | 'outcome' | 'calc';
-const TITLE: Record<Mode, string> = { detail: 'Chi tiết KOC', reject: 'Loại KOC', keep: 'Giữ lại KOC bị hệ thống loại', price: 'Giá và cam kết', score: 'Chấm điểm', outcome: 'Kết quả sau khi air', calc: 'Phân tích điểm' };
+const TITLE: Record<Mode, string> = { detail: 'Chi tiết KOC', reject: 'Loại KOC', keep: 'Giữ lại KOC bị hệ thống loại', price: 'Lịch sử giá và cam kết', score: 'Chấm điểm', outcome: 'Kết quả sau khi air', calc: 'Phân tích điểm' };
 const REUP = ['Shopee', 'Facebook', 'Instagram', 'Threads', 'YouTube'];
 type BriefRef = MatchBrief & { brandRef: Brand | null; product: Product | null };
 
@@ -112,10 +113,11 @@ function Detail({ c, d, s, brief, me, go, sub, hidden }: P & { d: CandData; s: S
                 ['View TB video gắn giỏ', fmtNum(m.ecViews), null],
                 ['CTR sản phẩm', vsTarget(m.ctr, brief.ctrTarget, m.clicks), null],
                 ['CR (đơn ÷ click)', vsTarget(m.cr, brief.crTarget, m.clicks), null],
-              ] as const).map(([k, v, f]) => <div key={k}><dt className="text-xs text-ink-3">{k}</dt><dd className="tabular-nums">{v}{f && <SrcTag m={m} f={f} />}</dd></div>)}
+              ] as const).map(([k, v, f]) => <div key={k}><dt className="text-xs text-ink-3">{k}<Tip text={DEF[k]} /></dt><dd className="tabular-nums">{v}{f && <SrcTag m={m} f={f} />}</dd></div>)}
             </dl>
             {m.clicks ? <p className="mt-1.5 text-2xs text-ink-3">CTR, CR đo trên video KOC gắn sản phẩm shop UpBase ({fmtNum(m.clicks)} click), cần từ {fmtNum(SELL_MIN.impressions)} lượt hiển thị và {SELL_MIN.clicks} click. Chỉ để tham khảo, chưa tính vào điểm.</p> : null}
             {d.kwHits?.length ? <p className="mt-2 text-xs text-accent">Khớp từ khoá đợt: {d.kwHits.join(', ')}</p> : null}
+            {d.like ? <p className="mt-1 text-xs text-accent">Giống KOC brand chỉ định @{d.like.seed}: {d.like.v}% (ngành bán, quy mô follower, % nữ, tỉ lệ tương tác)</p> : null}
             {m.categories?.some((x) => x.share > 0) ? (
               <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs"><span className="text-ink-3">Cơ cấu ngành</span>
                 {m.categories.filter((x) => x.share > 0).slice(0, 4).map((x) => <span key={x.name} className="pill bg-sunken text-ink-2">{x.name} · {fmtPct(x.share, 0)}</span>)}
@@ -124,6 +126,8 @@ function Detail({ c, d, s, brief, me, go, sub, hidden }: P & { d: CandData; s: S
           </>
         ) : <p className="text-[13px] text-ink-3">Chưa có dữ liệu kênh. Mở kênh để xem trực tiếp.</p>}
       </Sec>
+
+      {c.platform === 'TikTok' && <CartVideos handle={c.handle} />}
 
       {m?.topVideos.length ? (
         <Sec title={`Video nổi bật (${m.topVideos.length})`}>
@@ -179,7 +183,7 @@ function Detail({ c, d, s, brief, me, go, sub, hidden }: P & { d: CandData; s: S
         {(st === 'SHORTLIST' || st === 'CONFIRMED' || st === 'APPROVED') && <>
           {st !== 'APPROVED' && <Link href={go('reject')} scroll={false} className="btn">Loại</Link>}
           <Link href={sub('score')} scroll={false} className="btn">Chấm điểm</Link>
-          {st !== 'APPROVED' ? <Link href={go('price')} scroll={false} className="btn btn-primary">Nhập giá</Link> : <Link href={go('outcome')} scroll={false} className="btn btn-primary">Ghi kết quả sau air</Link>}
+          {st !== 'APPROVED' ? <Link href={go('price')} scroll={false} className="btn btn-primary">Giá &amp; lịch sử</Link> : <Link href={go('outcome')} scroll={false} className="btn btn-primary">Ghi kết quả sau air</Link>}
         </>}
         {(st === 'KO' || st === 'OUT') && canKeep && <Link href={go('keep')} scroll={false} className="btn btn-primary">Giữ lại</Link>}
         {st === 'REJECTED' && <form action={restoreCandidate}>{hidden}<button className="btn btn-primary">Khôi phục</button></form>}
@@ -204,10 +208,10 @@ function Reject({ c, brief, hidden }: P & { brief: BriefRef }) {
   };
   return (
     <form action={rejectCandidate}>{hidden}
-      <p className="mb-2 text-[13px] text-ink-2">Chọn nhóm lý do và ghi rõ lý do. KOC vẫn nằm cuối danh sách, khôi phục được.</p>
+      <p className="mb-2 text-[13px] text-ink-2">Chọn nhóm lý do. KOC vẫn nằm cuối danh sách, khôi phục được.</p>
       <fieldset className="mb-3"><legend className="label">Nội dung kênh</legend><div className="grid gap-1.5 sm:grid-cols-2">{content.map((k) => <Opt key={k} code={k} />)}</div></fieldset>
       <fieldset className="mb-3"><legend className="label">Lý do khác</legend><div className="grid gap-1.5 sm:grid-cols-2">{other.map((k) => <Opt key={k} code={k} />)}</div></fieldset>
-      <F label="Lý do loại (bắt buộc)"><textarea name="reason" required rows={2} placeholder="Vd: video 12/11 nói chữa khỏi mụn trong 3 ngày, link…" className="input" /></F>
+      <F label="Ghi chú thêm (bắt buộc khi chọn &quot;Lý do khác&quot;)"><textarea name="reason" rows={2} placeholder="Vd: video 12/11 nói chữa khỏi mụn trong 3 ngày, link…" className="input" /></F>
       <Foot><button className="btn btn-danger">Loại KOC</button></Foot>
     </form>
   );
@@ -257,7 +261,7 @@ function Price({ c, d, brief, hidden }: P & { d: CandData; brief: BriefRef }) {
     <form action={saveDeclare}>{hidden}<input type="hidden" name="more" value="1" />
       <PriceHistory c={c} />
       <p className="mb-3 text-xs text-ink-3">
-        {d.price ? `Giá tham khảo: ${fmtVnd(d.price)} (${d.priceSource}). ` : ''}{brief.feeCap ? `Phí tối đa mỗi KOC: ${fmtVnd(brief.feeCap)}. ` : ''}
+        {d.price ? `Giá tham khảo: ${fmtVnd(d.price)} (${d.priceSource}). ` : ''}{capOf(parseSlots(brief.slots), c.kl) ? `Ngân sách ≈ mỗi KOC ${c.kl}: ${fmtVnd(capOf(parseSlots(brief.slots), c.kl))}. ` : ''}
         Có giá và cam kết không đăng đối thủ{brief.gmvMax ? ', cho chạy ads' : ''} thì KOC tự chuyển "Đã báo giá".
       </p>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -270,7 +274,7 @@ function Price({ c, d, brief, hidden }: P & { d: CandData; brief: BriefRef }) {
       <details className="mt-3 rounded-md border border-line px-3 py-2">
         <summary className="cursor-pointer text-[13px] text-ink-2">Thông tin thêm (không bắt buộc)</summary>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          <F label={`Số ngày cho chạy ads (brand cần ${rules.adsCodeDays})`}><input name="adsDays" inputMode="numeric" defaultValue={dc.adsDays ?? ''} className="input" /></F>
+          <F label="Số ngày cho chạy ads"><input name="adsDays" inputMode="numeric" defaultValue={dc.adsDays ?? ''} placeholder={`VD: ${rules.adsCodeDays}`} className="input" /></F>
           <F label="Số lần nhận sửa kịch bản / video"><input name="revisions" inputMode="numeric" defaultValue={dc.revisions ?? ''} className="input" /></F>
           <F label="Đã có hàng mẫu"><YesNo name="sample" v={dc.sample} /></F>
           <fieldset><legend className="label">Đồng ý đăng lại video ở</legend>
@@ -281,6 +285,50 @@ function Price({ c, d, brief, hidden }: P & { d: CandData; brief: BriefRef }) {
       </details>
       <Foot><button className="btn btn-primary">Lưu giá</button></Foot>
     </form>
+  );
+}
+
+/** Giải thích từng chỉ số ở "Chỉ số kênh" (rê chuột / chạm vào ⓘ). */
+const DEF: Record<string, string> = {
+  'Follower': 'Số người theo dõi kênh ở lần cập nhật gần nhất.',
+  'View trung bình / video': 'Lượt xem trung bình mỗi video gần đây của kênh.',
+  'Tỉ lệ tương tác': '(Like + bình luận + chia sẻ) ÷ lượt xem, trung bình các video 30 ngày.',
+  'Video gắn giỏ 30 ngày': 'Số video có gắn sản phẩm (giỏ hàng) trong 30 ngày.',
+  'Sản phẩm bán 30 ngày': 'Số sản phẩm bán qua kênh trên toàn TikTok Shop trong 30 ngày (mọi shop, không riêng shop UpBase).',
+  'GMV 30 ngày': 'Doanh thu affiliate của kênh trên toàn sàn trong 30 ngày. KOC ẩn GMV thì lấy giữa khoảng TikTok cho xem.',
+  'Giá trị 1 đơn': 'GMV trung bình mỗi người mua (AOV) của kênh.',
+  'Follower nữ': '% follower là nữ, theo TikTok Creator Marketplace.',
+  '18–24 · 25–34 tuổi': '% follower ở nhóm tuổi 18–24 và 25–34.',
+  'Giá tham khảo': 'Giá dùng tạm để tính chi phí / view trước khi KOC báo giá: giá chốt gần nhất trên Lark, giá net video, hoặc phí cast trong DWH.',
+  'Đã book với UpBase': 'Số booking của kênh trên Lark.',
+  'Tỉnh nhiều follower': 'Tỉnh có nhiều follower nhất và % follower ở đó.',
+  'View TB video gắn giỏ': 'Lượt xem trung bình của video có gắn sản phẩm, 30 ngày.',
+  'CTR sản phẩm': 'Click vào sản phẩm ÷ lượt hiển thị sản phẩm, đo trên video KOC gắn sản phẩm shop UpBase.',
+  'CR (đơn ÷ click)': 'Đơn đặt ngay từ video ÷ click sản phẩm, đo trên video KOC gắn sản phẩm shop UpBase.',
+};
+/** Nút ⓘ: rê chuột hoặc chạm (focus) để xem giải thích. */
+function Tip({ text }: { text?: string }) {
+  if (!text) return null;
+  return (
+    <span tabIndex={0} className="group relative ml-1 cursor-help text-ink-3 outline-none" aria-label={text}>ⓘ
+      <span role="tooltip" className="invisible absolute top-5 left-0 z-30 w-64 rounded-md border border-line-strong bg-surface p-2 text-xs font-normal text-ink-2 shadow-lg group-hover:visible group-focus:visible">{text}</span>
+    </span>
+  );
+}
+/** Video gắn sản phẩm shop UpBase của KOC (DWH, gộp sẵn 6 giờ một lần) + link xem từng video. Video cho shop khác: Kalodata. */
+async function CartVideos({ handle }: { handle: string }) {
+  const r = await db.creatorMetric.findUnique({ where: { source_handle: { source: 'videos', handle } }, select: { m: true, updatedAt: true } });
+  const [videos, views, gmv, items, imp, clicks, orders] = r?.m ?? [];
+  return (
+    <Sec title="Video gắn giỏ (shop UpBase)">
+      {videos ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line px-3 py-2 text-[13px]">
+          <span className="tabular-nums">{fmtNum(videos)} video · {fmtShort(views)} view · GMV {fmtShort(gmv)} · {fmtNum(items)} sản phẩm bán{imp && clicks ? ` · CTR ${fmtPct(clicks / imp)}` : ''}{clicks && orders != null ? ` · CR ${fmtPct(orders / clicks)}` : ''}</span>
+          <a href={`/creator/${handle}?raw=videos`} target="_blank" rel="noreferrer" className="link text-xs">Xem từng video, mở trên TikTok ↗</a>
+        </div>
+      ) : <p className="text-[13px] text-ink-3">KOC chưa có video gắn sản phẩm shop UpBase.</p>}
+      <p className="mt-1 text-2xs text-ink-3">Chỉ gồm video gắn sản phẩm của shop UpBase quản lý{r ? `, cập nhật ${fmtDate(r.updatedAt)}` : ''}. Video cho shop khác: xem trên Kalodata.</p>
+    </Sec>
   );
 }
 
@@ -300,7 +348,8 @@ const SCORE5: [string, string][] = [['1', '1'], ['2', '2'], ['3', '3'], ['4', '4
 
 async function Score({ c, d, s, hidden, go }: P & { d: CandData; s: ScoreResult | null; go: (x: Mode) => string }) {
   const manual = (c.manual ?? {}) as Manual;
-  const parts = (s?.groups ?? []).flatMap((g) => g.parts);
+  // Bỏ tiêu chí đã gỡ khỏi bộ tiêu chí (điểm lưu trước khi chấm lại vẫn còn).
+  const parts = (s?.groups ?? []).flatMap((g) => g.parts).filter((p) => criterion(p.id));
   const isAuto = (p: Part) => criterion(p.id)?.auto === true;
   const dataParts = parts.filter((p) => isAuto(p) && p.gap && !p.na);
   const eyeParts = parts.filter((p) => !isAuto(p)).sort((x, y) => Number(REQUIRED_MANUAL.includes(y.id)) - Number(REQUIRED_MANUAL.includes(x.id)));
@@ -394,14 +443,35 @@ async function Score({ c, d, s, hidden, go }: P & { d: CandData; s: ScoreResult 
         })}
       </div>
 
-      <Head title={`Chấm tự động (${autoParts.length})`} note="Theo dữ liệu kênh và lịch sử hợp tác" />
+      <Head title={`Chấm tự động (${autoParts.length})`} note="Theo dữ liệu kênh và lịch sử hợp tác · bấm &quot;Sửa điểm&quot; để chấm lại" />
+      <p className="mb-2 text-xs text-ink-3">Số trong DWH là số 30 ngày của kênh trên toàn TikTok Shop (Creator Marketplace); ngày ghi cạnh số là ngày kho cập nhật kênh đó. Seller Center chỉ hiện số trên shop của brand nên thường khác.</p>
       <ul className="divide-y divide-line rounded-md border border-line bg-sunken text-[13px]">
-        {autoParts.map((p) => (
-          <li key={p.id} className="flex items-start justify-between gap-3 px-3 py-1.5 text-ink-3" aria-disabled="true">
-            <span className="min-w-0"><span className="pill mr-1 bg-surface text-ink-3">{p.na ? 'Không áp dụng' : p.manual ? 'Booker điều chỉnh' : 'Tự động'}</span>{p.label}<span className="block text-xs">{p.value}{p.src ? ` · ${p.src}` : ''}</span></span>
-            <b className="shrink-0 tabular-nums text-ink-2">{p.score == null ? '—' : `${p.score}/5`}</b>
-          </li>
-        ))}
+        {autoParts.map((p) => {
+          const mm = manual[p.id];
+          const own = !!mm && mm.by !== 'AI';
+          return (
+            <li key={p.id} className="px-3 py-1.5 text-ink-2">
+              <div className="flex items-start justify-between gap-3">
+                <span className="min-w-0"><span className="pill mr-1 bg-surface text-ink-3">{p.na ? 'Không áp dụng' : own ? 'Booker sửa' : 'Tự động'}</span>{p.label}
+                  <span className="block text-xs text-ink-3">{p.value}{p.src ? ` · ${p.src}` : ''}</span>
+                  {SRC[p.id]?.from && <span className="block text-2xs text-ink-3">Nguồn: {SRC[p.id].from}</span>}
+                  {own && mm.note && <span className="block text-2xs text-warning">Lý do sửa: {mm.note}</span>}
+                </span>
+                <b className="shrink-0 tabular-nums">{p.score == null ? '—' : `${p.score}/5`}</b>
+              </div>
+              {!p.na && (
+                <details className="mt-1" open={own}>
+                  <summary className="cursor-pointer text-xs text-accent">Sửa điểm</summary>
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <input type="hidden" name={`override|${p.id}`} value="1" />
+                    <Choice name={`score|${p.id}`} value={own ? String(mm.score) : ''} options={[...SCORE5.slice(0, 5), ['', 'Theo dữ liệu']]} />
+                    <input name={`snote|${p.id}`} defaultValue={own ? mm.note ?? '' : ''} placeholder="Lý do sửa (bắt buộc)" aria-label={`Lý do sửa ${p.label}`} className="input h-7 w-56 text-xs" />
+                  </div>
+                </details>
+              )}
+            </li>
+          );
+        })}
         {!autoParts.length && <li className="px-3 py-1.5 text-xs text-ink-3">Chưa có tiêu chí nào chấm tự động.</li>}
       </ul>
       {s?.mustFail.length ? <p className="mt-2 text-xs text-critical">Trượt yêu cầu bắt buộc của brand: {s.mustFail.join(', ')}</p> : null}

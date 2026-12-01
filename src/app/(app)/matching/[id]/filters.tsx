@@ -8,7 +8,7 @@ import { KL_LEVELS, koLabel, STAGE_ORDER, STAGES } from '@/lib/matching/spec';
 
 export const FILTER_KEYS = [
   'q', 'stage', 'code', 'src', 'sort', 'fmin', 'fmax', 'vmin', 'ermin', 'gmv', 'ecv', 'ecvmin', 'ctrmin', 'crmin', 'cat', 'female', 'age', 'agemin', 'loc',
-  'kl', 'niche', 'booked', 'kw', 'done', 'smin', 'warn',
+  'kl', 'niche', 'booked', 'kw', 'done', 'smin', 'warn', 'like', 'all',
 ] as const;
 export type FilterKey = (typeof FILTER_KEYS)[number];
 export type Filters = Partial<Record<FilterKey, string>>;
@@ -25,7 +25,7 @@ const AGE: Record<string, [Prisma.Sql, string]> = {
 };
 export const SORTS: [string, string][] = [
   ['', 'Điểm cao trước'], ['followers', 'Follower nhiều trước'], ['views', 'View cao trước'], ['gmv', 'GMV cao trước'], ['er', 'Tương tác cao trước'],
-  ['female', '% nữ cao trước'], ['ctr', 'CTR cao trước'], ['cr', 'CR cao trước'], ['price', 'Giá thấp trước'], ['fit', 'Tone khớp brand trước'],
+  ['female', '% nữ cao trước'], ['ctr', 'CTR cao trước'], ['cr', 'CR cao trước'], ['like', 'Giống KOC brand chỉ định'], ['price', 'Giá thấp trước'], ['fit', 'Tone khớp brand trước'],
 ];
 
 /** Điều kiện SQL của bộ lọc (thêm vào điều kiện đợt). KOC chưa có số liệu nào đó thì không hiện khi lọc theo số đó. */
@@ -50,6 +50,7 @@ export function filterSql(f: Filters): Prisma.Sql[] {
   if (num(f.ecvmin) != null) c.push(Prisma.sql`${m('ecViews')} >= ${num(f.ecvmin)}`);
   if (num(f.ctrmin) != null) c.push(Prisma.sql`${m('ctr')} >= ${num(f.ctrmin)! / 100}`);
   if (num(f.crmin) != null) c.push(Prisma.sql`${m('cr')} >= ${num(f.crmin)! / 100}`);
+  if (num(f.like) != null) c.push(Prisma.sql`(data->'like'->>'v')::int >= ${num(f.like)}`);
   if (f.cat) c.push(Prisma.sql`data->'metrics'->'categories'->0->>'name' = ${f.cat}`);
   if (num(f.female) != null) c.push(Prisma.sql`${m('female')} >= ${num(f.female)! / 100}`);
   if (f.age && AGE[f.age]) c.push(Prisma.sql`jsonb_typeof(data->'metrics'->'ages') = 'object' and ${AGE[f.age][0]} >= ${(num(f.agemin) ?? 50) / 100}`);
@@ -77,6 +78,7 @@ export function orderSql(sort?: string): Prisma.Sql {
     case 'female': return Prisma.sql`${m('female')} desc nulls last,`;
     case 'ctr': return Prisma.sql`${m('ctr')} desc nulls last,`;
     case 'cr': return Prisma.sql`${m('cr')} desc nulls last,`;
+    case 'like': return Prisma.sql`(data->'like'->>'v')::int desc nulls last,`;
     case 'price': return Prisma.sql`(data->>'price')::float asc nulls last,`;
     case 'fit': return Prisma.sql`(manual->'A3'->>'score')::int desc nulls last,`;
     default: return Prisma.empty;
@@ -96,6 +98,7 @@ function activeLabels(f: Filters): [FilterKey[], string][] {
   if (f.ecvmin) out.push([['ecvmin'], `View video gắn giỏ từ ${short(+f.ecvmin)}`]);
   if (f.ctrmin) out.push([['ctrmin'], `CTR từ ${f.ctrmin}%`]);
   if (f.crmin) out.push([['crmin'], `CR từ ${f.crmin}%`]);
+  if (f.like) out.push([['like'], `Giống KOC chỉ định từ ${f.like}%`]);
   if (f.cat) out.push([['cat'], `Ngành: ${f.cat}`]);
   if (f.female) out.push([['female'], `Nữ từ ${f.female}%`]);
   if (f.age && AGE[f.age]) out.push([['age', 'agemin'], `Tuổi ${AGE[f.age][1]} ≥ ${f.agemin ?? 50}%`]);
@@ -141,7 +144,7 @@ async function poolFacts(briefId: string) {
         count(*) filter (where jsonb_typeof(data->'metrics'->'categories') = 'array')::int cat, count(*) filter (where data->>'price' is not null)::int price,
         count(*) filter (where data->'metrics'->>'ctr' is not null)::int ctr
       from "MatchCandidate" where "briefId" = ${briefId}`,
-    db.matchBrief.findUnique({ where: { id: briefId }, select: { ctrTarget: true, crTarget: true } }),
+    db.matchBrief.findUnique({ where: { id: briefId }, select: { ctrTarget: true, crTarget: true, includeHandles: true } }),
   ]);
   const by = (k: string): Opt[] => opts.filter((o) => o.k === k).slice(0, 40).map(({ v, n }) => ({ v, n }));
   return { cat: by('cat'), loc: by('loc'), niche: by('niche'), kl: by('kl'), code: by('code'), cov: cov[0], target };
@@ -282,6 +285,11 @@ export async function FilterBar({ briefId, f, step, open }: { briefId: string; f
             <Field label="Nguồn">
               {[['', 'Tất cả'], ['danhba', 'Trong Danh bạ'], ['kho', 'Ngoài Danh bạ']].map(([v, label]) => <Chip key={label} href={h({ src: v })} on={(f.src ?? '') === v}>{label}</Chip>)}
             </Field>
+            {(facts.target?.includeHandles.length ?? 0) > 0 && (
+              <Field label="Giống KOC chỉ định" hint="Độ giống KOC brand chỉ định: ngành bán, quy mô follower, % nữ, tỉ lệ tương tác">
+                {[['', 'Tất cả'], ['60', 'Từ 60%'], ['70', 'Từ 70%'], ['80', 'Từ 80%']].map(([v, label]) => <Chip key={label} href={h({ like: v })} on={(f.like ?? '') === v}>{label}</Chip>)}
+              </Field>
+            )}
             <Field label="Với UpBase">
               {[['', 'Tất cả'], ['yes', 'Đã từng book'], ['no', 'Chưa từng book']].map(([v, label]) => <Chip key={label} href={h({ booked: v })} on={(f.booked ?? '') === v}>{label}</Chip>)}
               <Chip href={h({ kw: f.kw ? '' : 'yes' })} on={f.kw === 'yes'}>Khớp từ khoá đợt</Chip>

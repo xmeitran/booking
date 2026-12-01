@@ -11,7 +11,7 @@ import { can, requireUser } from '@/lib/auth/session';
 import { KL_LEVELS } from '../../contacts/platforms';
 import { deletePlan, matchFromLine, removeLine, savePlan, saveLine } from '../actions';
 
-type Search = { line?: string; edit?: string };
+type Search = { line?: string; edit?: string; q?: string; type?: string; pic?: string; sort?: string; dir?: string };
 
 export default async function PlanPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Search> }) {
   const me = await requireUser();
@@ -56,6 +56,25 @@ export default async function PlanPage({ params, searchParams }: { params: Promi
     return p ? `${fmtShort(p.minPrice)}–${fmtShort(p.maxPrice)} / KOC` : null;
   };
   const close = `/plan/${plan.id}`;
+  // Lọc + sắp xếp dòng (feedback B2C): theo brand · sản phẩm, loại, số KOC, ngân sách, người phụ trách. Lọc trên danh sách đã nạp.
+  const q = sp.q?.trim().toLowerCase();
+  const shown = plan.lines
+    .filter((l) => !q || [l.brand?.name, l.product?.name, l.note].some((x) => x?.toLowerCase().includes(q)))
+    .filter((l) => !sp.type || l.contentType === sp.type)
+    .filter((l) => !sp.pic || (sp.pic === 'none' ? !l.pic : l.pic?.name === sp.pic));
+  const key: Record<string, (l: NonNullable<typeof plan>['lines'][number]) => string | number> = {
+    brand: (l) => `${l.brand?.name ?? '~'} ${l.product?.name ?? ''}`.toLowerCase(), type: (l) => l.contentType, qty: (l) => l.quantity,
+    budget: (l) => l.budget ?? -1, pic: (l) => l.pic?.name ?? '~',
+  };
+  const by = sp.sort && key[sp.sort];
+  if (by) shown.sort((a, b) => { const x = by(a), y = by(b); return (x < y ? -1 : x > y ? 1 : 0) * (sp.dir === 'desc' ? -1 : 1); });
+  const types = [...new Set(plan.lines.map((l) => l.contentType))].sort();
+  const pics = [...new Set(plan.lines.map((l) => l.pic?.name).filter((x): x is string => !!x))].sort();
+  const keep = (patch: Partial<Search>) => { const p = new URLSearchParams(); for (const k of ['q', 'type', 'pic', 'sort', 'dir'] as const) { const v = k in patch ? patch[k] : sp[k]; if (v) p.set(k, v); } return `?${p}`; };
+  const Sort = ({ k, children, right }: { k: string; children: React.ReactNode; right?: boolean }) => {
+    const on = sp.sort === k;
+    return <th className={right ? 'text-right' : undefined}><Link href={keep({ sort: k, dir: on && sp.dir !== 'desc' ? 'desc' : 'asc' })} scroll={false} className={`hover:text-ink ${on ? 'text-ink' : ''}`}>{children}{on ? (sp.dir === 'desc' ? ' ↓' : ' ↑') : ' ↕'}</Link></th>;
+  };
 
   return (
     <>
@@ -81,13 +100,22 @@ export default async function PlanPage({ params, searchParams }: { params: Promi
         <Kpi label="Đã chốt (giá job)" value={spent ? `${fmtShort(spent)} ₫` : '0 ₫'} sub={budget ? (spent > budget ? `Vượt ngân sách ${fmtShort(spent - budget)} ₫` : `Còn ${fmtShort(budget - spent)} ₫`) : undefined} />
       </div>
 
+      <form className="mb-2 flex flex-wrap items-end gap-2 rounded-lg border border-line bg-surface px-3 py-2">
+        {sp.sort && <input type="hidden" name="sort" value={sp.sort} />}{sp.dir && <input type="hidden" name="dir" value={sp.dir} />}
+        <label><span className="label">Brand · sản phẩm</span><input name="q" defaultValue={sp.q ?? ''} placeholder="Tìm brand, sản phẩm, gian hàng" className="input h-8 w-60" /></label>
+        <label><span className="label">Loại</span><select name="type" defaultValue={sp.type ?? ''} className="input h-8 w-48"><option value="">Mọi loại</option>{types.map((t) => <option key={t}>{t}</option>)}</select></label>
+        <label><span className="label">Người phụ trách</span><select name="pic" defaultValue={sp.pic ?? ''} className="input h-8 w-52"><option value="">Mọi người</option><option value="none">Chưa giao</option>{pics.map((p) => <option key={p}>{p}</option>)}</select></label>
+        <button className="btn btn-primary h-8 px-3 text-xs">Lọc</button>
+        {(sp.q || sp.type || sp.pic || sp.sort) && <Link href={close} className="link mb-1.5 text-xs">Bỏ lọc</Link>}
+        <span className="mb-1.5 ml-auto text-xs text-ink-3">{shown.length}/{plan.lines.length} dòng · {fmtNum(shown.reduce((s, l) => s + l.quantity, 0))} KOC · {fmtShort(shown.reduce((s, l) => s + (l.budget ?? 0), 0))} ₫</span>
+      </form>
       <div className="overflow-x-auto rounded-lg border border-line bg-surface">
         <table className="tbl">
           <thead>
-            <tr><th>Tuần</th><th>Brand · sản phẩm</th><th>Cấp KOC</th><th>Loại</th><th className="text-right">Số KOC</th><th className="text-right">Ngân sách</th><th>Người phụ trách</th><th>Tiến độ</th><th /></tr>
+            <tr><th>Tuần</th><Sort k="brand">Brand · sản phẩm</Sort><th>Cấp KOC</th><Sort k="type">Loại</Sort><Sort k="qty" right>Số KOC</Sort><Sort k="budget" right>Ngân sách</Sort><Sort k="pic">Người phụ trách</Sort><th>Tiến độ</th><th /></tr>
           </thead>
           <tbody>
-            {plan.lines.map((l) => {
+            {shown.map((l) => {
               const done = l.jobs.length;
               return (
                 <tr key={l.id} className="align-top">
@@ -123,6 +151,7 @@ export default async function PlanPage({ params, searchParams }: { params: Promi
               );
             })}
             {!plan.lines.length && <tr><td colSpan={9} className="py-12 text-center text-ink-3">Chưa có dòng nào. Bấm &quot;Thêm dòng&quot; để thêm.</td></tr>}
+            {plan.lines.length > 0 && !shown.length && <tr><td colSpan={9} className="py-10 text-center text-ink-3">Không có dòng nào khớp bộ lọc.</td></tr>}
           </tbody>
         </table>
       </div>

@@ -12,7 +12,7 @@ import { airDateOf, loadBrief } from '@/lib/matching/data';
 import { contentChecksFor, matchRuns, rescore, rescoreMany, runMatching, stageAfterRun } from '@/lib/matching/run';
 import { aiOn, BRIEF_FILE_TYPES, rankFit, readBrief, type FitInput } from '@/lib/matching/ai';
 import {
-  ALL_CRITERIA, CHANNELS, CONTENT_CHECKS, CONTENT_ERRORS, CRIT_INPUTS, DECISIONS, KL_LEVELS, KO, METRIC_INPUTS, OBJECTIVES, parseNeeds, parseRules,
+  ALL_CRITERIA, CHANNELS, CONTENT_CHECKS, CONTENT_ERRORS, CRIT_INPUTS, DECISIONS, KL_LEVELS, KO, KPI, METRIC_INPUTS, OBJECTIVES, parseNeeds, parseRules,
   type Check, type KocMetrics, type Needs, type Declare, type Manual, type Outcome, type Slot,
 } from '@/lib/matching/spec';
 import { RATING_TAGS } from '@/lib/koc/kocDirectory';
@@ -43,9 +43,12 @@ export async function productsOf(brandId: string): Promise<ProductOpt[]> {
   if (!brandId) return [];
   const rows = await db.product.findMany({
     where: { brandId }, orderBy: [{ store: { name: 'asc' } }, { name: 'asc' }],
-    select: { id: true, name: true, sku: true, price: true, store: { select: { name: true, platform: true } } },
+    select: { id: true, name: true, sku: true, price: true, variants: true, store: { select: { name: true, platform: true } } },
   });
-  return rows.map((p) => ({ id: p.id, name: p.name, sku: p.sku, price: p.price, store: p.store ? `${p.store.platform} · ${p.store.name}` : 'Thêm tay' }));
+  return rows.map((p) => ({
+    id: p.id, name: p.name, sku: p.sku, price: p.price, store: p.store ? `${p.store.platform} · ${p.store.name}` : 'Thêm tay',
+    variants: Array.isArray(p.variants) ? (p.variants as unknown as ProductOpt['variants']) : [],
+  }));
 }
 
 export async function saveBrief(_: string | null, fd: FormData): Promise<string | null> {
@@ -59,25 +62,38 @@ export async function saveBrief(_: string | null, fd: FormData): Promise<string 
   const category = str(fd, 'category') || brandRef?.category || null;
   const airMonth = str(fd, 'airMonth');
   if (airMonth && !/^\d{4}-\d{2}$/.test(airMonth)) return 'Chọn tháng air.';
-  const ints = { dealPrice: optInt(fd, 'dealPrice'), budget: optInt(fd, 'budget'), feeCap: optInt(fd, 'feeCap'), gmvTarget: optInt(fd, 'gmvTarget'), airWeek: optInt(fd, 'airWeek') };
-  if (Object.values(ints).some(Number.isNaN)) return 'Giá, ngân sách, phí tối đa, mục tiêu GMV là số nguyên ≥ 0.';
+  const ints = { dealPrice: optInt(fd, 'dealPrice'), gmvTarget: optInt(fd, 'gmvTarget'), airWeek: optInt(fd, 'airWeek') };
+  if (Object.values(ints).some(Number.isNaN)) return 'Giá, mục tiêu GMV là số nguyên ≥ 0.';
+  const kpi: Record<string, number> = {};
+  for (const k of KPI) {
+    const v = optInt(fd, `kpi|${k.key}`);
+    if (Number.isNaN(v)) return `${k.label}: nhập số nguyên ≥ 0.`;
+    if (v) kpi[k.key] = v;
+  }
   if (ints.airWeek != null && (ints.airWeek < 1 || ints.airWeek > 5)) return 'Tuần air từ 1 tới 5.';
   const crTarget = pctIn(fd, 'crTarget'), ctrTarget = pctIn(fd, 'ctrTarget');
   if (Number.isNaN(crTarget) || Number.isNaN(ctrTarget)) return 'CR, CTR mục tiêu là % từ 0 tới 100.';
   const slots: Slot[] = [];
+  const money = (k: string) => { const v = str(fd, k).replace(/[.,\s₫đ]/g, ''); return v ? Number(v) : null; };
   for (const kl of KL_LEVELS) {
-    const n = optInt(fd, `slot|${kl}`);
+    const n = optInt(fd, `slot|${kl}`), budget = money(`budget|${kl}`);
     if (Number.isNaN(n)) return `Số KOC ${kl} phải là số nguyên.`;
-    if (n) slots.push({ kl, role: str(fd, `role|${kl}`), count: n });
+    if (budget != null && !(Number.isInteger(budget) && budget >= 0)) return `Ngân sách ${kl} phải là số tiền (₫).`;
+    if (budget && !n) return `${kl} có ngân sách nhưng chưa có số KOC.`;
+    if (n) slots.push({ kl, role: '', count: n, ...(budget ? { budget } : {}) });
   }
+  // Tổng ngân sách = cộng ngân sách các cấp. Chưa nhập theo cấp thì giữ ngân sách cũ (từ plan).
+  const sumBudget = slots.reduce((s, x) => s + (x.budget ?? 0), 0);
+  const old = id ? await db.matchBrief.findUnique({ where: { id }, select: { budget: true } }) : null;
+  const budget = sumBudget || old?.budget || null;
   const channel = (CHANNELS as readonly string[]).includes(str(fd, 'channel')) ? str(fd, 'channel') : 'TikTok';
   const objective = (OBJECTIVES as readonly string[]).includes(str(fd, 'objective')) ? str(fd, 'objective') : 'Convert';
   const data = {
-    name, brandId: brandRef?.id ?? null, brand: brandRef?.name ?? null, category, productId: product?.id ?? null,
-    ...ints, objective, gmvMax: str(fd, 'gmvMax') === '1', channel, slots: slots as unknown as Prisma.InputJsonArray,
-    airMonth: airMonth || null, format: str(fd, 'format') || null, includeHandles: handles(str(fd, 'includeHandles')), excludeHandles: handles(str(fd, 'excludeHandles')),
-    crTarget, ctrTarget, expertClaim: str(fd, 'expertClaim') === '1', note: str(fd, 'note') || null,
-    plan: str(fd, 'plan').slice(0, 30000) || null, needs: needsOf(fd) as Prisma.InputJsonObject,
+    name, brandId: brandRef?.id ?? null, brand: brandRef?.name ?? null, category, subCategory: str(fd, 'subCategory') || null, productId: product?.id ?? null,
+    sku: product ? str(fd, 'sku').slice(0, 80) || null : null,
+    ...ints, budget, feeCap: null, kpi: kpi as Prisma.InputJsonObject, objective, gmvMax: str(fd, 'gmvMax') === '1', channel, slots: slots as unknown as Prisma.InputJsonArray,
+    airMonth: airMonth || null, includeHandles: handles(str(fd, 'includeHandles')), excludeHandles: handles(str(fd, 'excludeHandles')),
+    crTarget, ctrTarget, expertClaim: str(fd, 'expertClaim') === '1', note: str(fd, 'note') || null, needs: needsOf(fd) as Prisma.InputJsonObject,
   };
   const b = id ? await db.matchBrief.update({ where: { id }, data }) : await db.matchBrief.create({ data: { ...data, createdById: me.id } });
   await audit(me.id, 'MatchBrief', b.id, id ? 'Sửa đầu vào' : 'Tạo đợt matching');
@@ -333,6 +349,42 @@ export async function saveDeclare(fd: FormData) {
 }
 
 /**
+ * Bước 4: nhập giá nhiều KOC ngay trên bảng (q|id giá, pt|id loại giá, nc|id cam kết không đăng đối thủ, ads|id ads code), một nút Lưu.
+ * Chỉ ghi dòng có thay đổi; luật như saveDeclare: khai báo trượt mã loại thì loại luôn, đủ giá + cam kết thì sang "Đã báo giá".
+ */
+export async function saveQuotes(fd: FormData) {
+  const me = await requireUser();
+  const briefId = str(fd, 'briefId');
+  const page = str(fd, 'page') ? `&page=${str(fd, 'page')}` : '';
+  const ids = [...new Set(fd.getAll('row').map(String))];
+  const cands = await db.matchCandidate.findMany({ where: { briefId, id: { in: ids }, stage: { in: ['SHORTLIST', 'CONFIRMED'] } } });
+  const b = (await loadBrief(briefId))!;
+  const yn = (k: string) => (str(fd, k) === 'yes' ? true : str(fd, k) === 'no' ? false : undefined);
+  let saved = 0, confirmed = 0;
+  const notes: string[] = [];
+  for (const c of cands) {
+    const old = (c.declare ?? {}) as Declare;
+    const raw = str(fd, `q|${c.id}`).replace(/[.,\s₫đ]/g, '');
+    const quote = raw ? Number(raw) : undefined;
+    if (quote !== undefined && !(Number.isInteger(quote) && quote > 0)) redirect(back(briefId, 4, `${page}&err=${encodeURIComponent(`Giá của @${c.handle} phải là số tiền (₫).`)}`));
+    const next: Declare = { ...old, quote, priceType: str(fd, `pt|${c.id}`) || old.priceType || 'Video', noCompetitor: yn(`nc|${c.id}`), adsCode: yn(`ads|${c.id}`) };
+    if (next.quote === old.quote && next.priceType === (old.priceType ?? 'Video') && next.noCompetitor === old.noCompetitor && next.adsCode === old.adsCode) continue;
+    next.declared = true;
+    const { e } = await rescore(c.id, { declare: next });
+    saved++;
+    const ko = e?.declKo[0];
+    if (ko) { await reject(c.id, me, ko.code, ko.detail); notes.push(`@${c.handle} bị loại: ${ko.detail}`); continue; }
+    const ready = !!next.quote && next.noCompetitor !== undefined && (!b.gmvMax || next.adsCode !== undefined);
+    if (c.stage === 'SHORTLIST' && ready) confirmed++;
+    await db.matchCandidate.update({ where: { id: c.id }, data: { ...(c.stage === 'SHORTLIST' && ready ? { stage: 'CONFIRMED' as const } : {}), updatedById: me.id } });
+  }
+  if (saved) await audit(me.id, 'MatchBrief', briefId, 'Nhập giá trên bảng', { saved, confirmed });
+  revalidatePath(`/matching/${briefId}`);
+  const msg = !saved ? 'Không có giá nào thay đổi.' : `Đã lưu ${saved} KOC${confirmed ? `, ${confirmed} KOC chuyển "Đã báo giá"` : ''}.${notes.length ? ` ${notes.join('; ')}.` : ''}`;
+  redirect(back(briefId, 4, `${page}&msg=${encodeURIComponent(msg)}`));
+}
+
+/**
  * Bước 5: Booker nhập số liệu còn thiếu (lưu vào hồ sơ KOC ở Danh bạ, dùng lại cho mọi đợt) và chấm 1–5 các mục xem bằng mắt.
  * Không tạm tính: mục bỏ trống vẫn là "còn thiếu". KOC có ở đợt khác thì chấm lại luôn ở đó (chạy sau khi trả trang).
  */
@@ -372,6 +424,8 @@ export async function saveManual(fd: FormData) {
     const note = str(fd, `snote|${cr.id}`).slice(0, 300) || undefined;
     // "Chưa chấm": bỏ điểm Booker (gợi ý của AI giữ lại). Điểm giống lần trước thì giữ nguyên người chấm.
     if (!(Number.isInteger(v) && v >= 1 && v <= 5)) { if (old[cr.id]?.by !== 'AI') delete manual[cr.id]; continue; }
+    // Sửa điểm hệ thống tự chấm: bắt buộc ghi lý do (để người xem biết vì sao khác số liệu).
+    if (fd.has(`override|${cr.id}`) && !note && !(old[cr.id] && old[cr.id].by !== 'AI' && old[cr.id].score === v)) redirect(fail(`Sửa điểm "${cr.label}": ghi lý do sửa.`));
     const prev = old[cr.id];
     manual[cr.id] = prev && prev.by !== 'AI' && prev.score === v && (prev.note ?? undefined) === note ? prev : { score: v, note, by };
   }
@@ -401,8 +455,9 @@ export async function rejectCandidate(fd: FormData) {
   const { me, c, done, fail } = await candidate(fd);
   const code = str(fd, 'code');
   if (!(code in KO)) redirect(fail('Chọn nhóm lý do loại.'));
-  const reason = str(fd, 'reason');
-  if (!reason) redirect(fail('Nhập lý do loại (bắt buộc).'));
+  // Đã chọn nhóm lý do thì ghi chú không bắt buộc; "Lý do khác" phải ghi rõ.
+  const reason = str(fd, 'reason') || (code === 'OTHER' ? '' : KO[code as keyof typeof KO].label);
+  if (!reason) redirect(fail('Chọn "Lý do khác" thì ghi rõ lý do.'));
   if ((CONTENT_CHECKS as readonly string[]).includes(code)) {
     const checks = { ...((c.checks ?? {}) as Record<string, Check>), [code]: { ok: false, note: reason, by: me.name ?? me.id, at: new Date().toISOString() } };
     await db.matchCandidate.update({ where: { id: c.id }, data: { checks: checks as Prisma.InputJsonObject } });
@@ -437,45 +492,28 @@ export async function keepException(fd: FormData) {
   redirect(done(`Đã giữ lại @${c.handle}: KOC về "Đang xét".`));
 }
 
-// ---------------------------------------------------------------- Bước 6: Lead B2C duyệt
-/** Nút trên dòng gửi row = "approve|id" hoặc "return|id"; action = "all" duyệt toàn bộ KOC đã báo giá. KOC chưa chấm Tone khớp brand không duyệt được. */
-export async function approve(fd: FormData) {
+// ---------------------------------------------------------------- Bước 5: tick KOC đủ tiêu chí → đẩy sang Listing (bỏ bước Lead duyệt, feedback B2C 01/12/2026)
+/**
+ * B2C tick KOC ở bảng "Đủ tiêu chí" rồi đẩy sang một đợt listing (tạo mới hoặc chọn đợt có sẵn). KOC chưa đủ tiêu chí không đẩy được.
+ * KOC đẩy rồi có trạng thái APPROVED ("Đã đẩy Listing"); "return|id" đưa KOC về lại "Đang hỏi giá" (chưa xoá khỏi listing).
+ */
+export async function pushToListing(fd: FormData) {
   const me = await requireUser();
   const briefId = str(fd, 'briefId');
-  const to = (msg: string) => back(briefId, 6, `&msg=${encodeURIComponent(msg)}`);
-  if (!can(me, 'match.approve')) redirect(to('Cần quyền "Duyệt list KOC" (Lead B2C).'));
+  const to = (msg: string) => back(briefId, 5, `&msg=${encodeURIComponent(msg)}`);
   const [rowAction, rowId] = str(fd, 'row').split('|');
-  const action = rowAction || str(fd, 'action') || 'approve';
-  const ids = action === 'all'
-    ? (await db.matchCandidate.findMany({ where: { briefId, stage: 'CONFIRMED' }, select: { id: true } })).map((x) => x.id)
-    : rowId ? [rowId] : fd.getAll('cid').map(String);
-  if (!ids.length) redirect(to(action === 'all' ? 'Không có KOC nào chờ duyệt.' : 'Tick chọn KOC trước.'));
-  let n = 0;
-  let skipped = 0;
-  if (action === 'approve' || action === 'all') {
-    const cands = await db.matchCandidate.findMany({ where: { briefId, id: { in: ids }, stage: 'CONFIRMED' }, select: { id: true, score: true } });
-    // Chỉ duyệt KOC đủ điểm: đủ số liệu và đã chấm hết mục bằng mắt (gồm Tone khớp brand).
-    const ok = cands.filter((c) => (c.score as ScoreResult | null)?.complete).map((c) => c.id);
-    skipped = cands.length - ok.length;
-    n = (await db.matchCandidate.updateMany({ where: { briefId, id: { in: ok } }, data: { stage: 'APPROVED', approvedById: me.id, approvedAt: new Date(), updatedById: me.id } })).count;
-  } else if (action === 'return') {
-    n = (await db.matchCandidate.updateMany({ where: { briefId, id: { in: ids }, stage: { in: ['CONFIRMED', 'APPROVED'] } }, data: { stage: 'SHORTLIST', approvedById: null, approvedAt: null, updatedById: me.id } })).count;
+  if (rowAction === 'return') {
+    const n = (await db.matchCandidate.updateMany({ where: { briefId, id: rowId, stage: 'APPROVED' }, data: { stage: 'SHORTLIST', approvedById: null, approvedAt: null, updatedById: me.id } })).count;
+    await audit(me.id, 'MatchBrief', briefId, 'Bỏ đẩy Listing', { n });
+    revalidatePath(`/matching/${briefId}`);
+    redirect(to(n ? 'Đã đưa KOC về "Đang hỏi giá". KOC vẫn còn trong đợt listing, xoá ở Listing nếu cần.' : 'Không có KOC nào thay đổi.'));
   }
-  await audit(me.id, 'MatchBrief', briefId, `Duyệt list: ${action}`, { n });
-  revalidatePath(`/matching/${briefId}`);
-  const skip = skipped ? ` ${skipped} KOC chưa đủ điểm (còn mục chưa nhập / chưa chấm) nên chưa duyệt: hoàn tất ở bước 5.` : '';
-  redirect(to(action === 'return'
-    ? `Đã bỏ duyệt ${n} KOC, KOC về "Đang hỏi giá".`
-    : `Đã duyệt ${n} KOC.${skip}${n ? ' Bấm "Đẩy sang Listing" ở khung trên cùng.' : ''}`));
-}
-
-// ---------------------------------------------------------------- Bước 6: đẩy list KOC đã duyệt → đợt listing để brand chọn
-export async function toListing(fd: FormData) {
-  const me = await requireUser();
-  const briefId = str(fd, 'briefId');
+  const ids = fd.getAll('cid').map(String);
+  if (!ids.length) redirect(to('Tick chọn KOC trước.'));
+  const cands = await db.matchCandidate.findMany({ where: { briefId, id: { in: ids }, stage: { in: ['SHORTLIST', 'CONFIRMED'] } } });
+  const ok = cands.filter((c) => (c.score as ScoreResult | null)?.complete);
+  if (!ok.length) redirect(to('KOC đã tick chưa đủ tiêu chí: hoàn tất điểm trước.'));
   const b = await db.matchBrief.findUniqueOrThrow({ where: { id: briefId }, include: { product: { include: { store: true } } } });
-  const approved = await db.matchCandidate.findMany({ where: { briefId, stage: 'APPROVED' } });
-  if (!approved.length) redirect(back(briefId, 6, `&msg=${encodeURIComponent('Chưa có KOC nào được duyệt.')}`));
   let batchId = str(fd, 'batchId');
   if (!batchId || batchId === 'new') {
     const month = b.airMonth ?? new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }).slice(0, 7);
@@ -487,7 +525,7 @@ export async function toListing(fd: FormData) {
     })).id;
   } else await db.listingBatch.updateMany({ where: { id: batchId, briefId: null }, data: { briefId } });
   const air = b.airMonth ? airDateOf(b.airMonth, b.airWeek) : null;
-  for (const c of approved) {
+  for (const c of ok) {
     const kocId = await ensureKoc(c);
     const d = (c.declare ?? {}) as Declare;
     const s = (c.score ?? {}) as { recommend?: string | null; strengths?: string[] };
@@ -500,12 +538,15 @@ export async function toListing(fd: FormData) {
       update: { price: d.quote ?? undefined, recommendation: s.recommend ?? undefined },
     });
   }
-  await audit(me.id, 'MatchBrief', briefId, 'Xuất list sang Listing', { batchId, n: approved.length });
+  await db.matchCandidate.updateMany({ where: { id: { in: ok.map((c) => c.id) } }, data: { stage: 'APPROVED', approvedById: me.id, approvedAt: new Date(), updatedById: me.id } });
+  await audit(me.id, 'MatchBrief', briefId, 'Đẩy KOC sang Listing', { batchId, n: ok.length });
+  revalidatePath(`/matching/${briefId}`);
   revalidatePath(`/listing/${batchId}`);
-  redirect(`/listing/${batchId}`);
+  const skip = cands.length - ok.length;
+  redirect(to(`Đã đẩy ${ok.length} KOC sang Listing.${skip ? ` ${skip} KOC chưa đủ tiêu chí nên chưa đẩy.` : ''}`));
 }
 
-// ---------------------------------------------------------------- Bước 7: đánh giá sau air
+// ---------------------------------------------------------------- Bước 6: đánh giá sau air
 export async function saveOutcome(fd: FormData) {
   const { me, c, done } = await candidate(fd);
   const yn = (k: string) => (str(fd, k) === 'yes' ? true : str(fd, k) === 'no' ? false : null);
