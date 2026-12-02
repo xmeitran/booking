@@ -414,8 +414,18 @@ async function FindFilter({ b, me, n, page, pop, listParams, sp }: Ctx) {
   return (
     <>
       <Todo briefId={b.id} step={2} />
-      <Panel title={<>Hệ thống tìm và lọc KOC thế nào <span className="text-[13px] font-normal text-ink-3">· theo yêu cầu ở bước 1, lần tìm {fmtDate(b.ranAt)}</span></>} action={<Link href={`/matching/${b.id}?step=1`} className="btn h-8 px-3 text-xs">Xem yêu cầu</Link>}>
-        {+b.updatedAt - +b.ranAt > 5000 && <p className="mb-2 rounded-md bg-warning-soft px-3 py-1.5 text-xs text-warning">Yêu cầu đã sửa sau lần tìm này: số KOC bên dưới vẫn theo yêu cầu cũ. Bấm &quot;Tìm lại KOC&quot; để lọc theo yêu cầu mới.</p>}
+      {+b.updatedAt - +b.ranAt > 5000 && <p className="mb-2 rounded-md bg-warning-soft px-3 py-1.5 text-xs text-warning">Yêu cầu đã sửa sau lần tìm này: số KOC bên dưới vẫn theo yêu cầu cũ. Bấm &quot;Tìm lại KOC&quot; để lọc theo yêu cầu mới.</p>}
+      {/* Mặc định thu gọn (góp ý B2C 02/12): chỉ hiện một dòng phễu, mở ra xem quy tắc. */}
+      <details className="group mb-4 rounded-lg border border-line bg-surface shadow-[0_1px_3px_rgba(16,24,40,0.08)]">
+        <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-5 py-2.5 text-[13px] [&::-webkit-details-marker]:hidden">
+          <span className="font-semibold">Cách hệ thống tìm và lọc KOC</span>
+          <span className="text-ink-2 tabular-nums">
+            Tìm được <b>{fmtNum(allCount(n))}</b> → không khớp <b>{fmtNum(n.OUT ?? 0)}</b> → bị loại <b>{fmtNum((n.KO ?? 0) + (n.REJECTED ?? 0))}</b> → đi tiếp bước 3 <b className="text-positive">{fmtNum(keep)}</b>
+          </span>
+          <span className="ml-auto text-xs font-medium text-accent"><span className="group-open:hidden">Xem quy tắc lọc ▾</span><span className="hidden group-open:inline">Thu gọn ▴</span></span>
+        </summary>
+        <div className="border-t border-line px-5 py-3">
+        <p className="mb-2 text-xs text-ink-3">Theo yêu cầu ở bước 1 (<Link href={`/matching/${b.id}?step=1`} className="link">xem yêu cầu</Link>), lần tìm {fmtDate(b.ranAt)}.</p>
         <ol>
           <FlowStep i={1} title="Lấy KOC từ Danh bạ và kho dữ liệu" n={allCount(n)} tone="bg-accent text-surface">
             <Rule n={src[0]?.ours ?? 0}><b>Danh bạ</b> (Lark Base): mọi KOC có kênh <b>{b.channel}</b></Rule>
@@ -449,9 +459,10 @@ async function FindFilter({ b, me, n, page, pop, listParams, sp }: Ctx) {
             {fill.slots.length > 0 && <li className="flex flex-wrap items-center gap-2 text-xs"><span className="text-ink-3">Theo cấp / số cần book:</span><Slots fill={fill} label="đang có" /></li>}
           </FlowStep>
         </ol>
-      </Panel>
+        </div>
+      </details>
       <Panel title={<>Sàng lọc theo số liệu <span className="text-[13px] font-normal text-ink-3">· {fmtNum(total)} KOC khớp bộ lọc</span></>}>
-        <FilterBar briefId={b.id} f={sp} step={2} open />
+        <FilterBar briefId={b.id} f={sp} step={2} />
         <form action={restoreCandidate}>
           <input type="hidden" name="step" value={2} /><input type="hidden" name="page" value={sp.page ?? ''} />
           <div className="overflow-x-auto">

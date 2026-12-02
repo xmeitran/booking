@@ -186,7 +186,7 @@ const pct = (x: number, n: number) => (n ? `${Math.round((x / n) * 100)}%` : '�
  * Thanh lọc của danh sách: tìm ID + xếp theo + bộ lọc đang bật (bấm × để bỏ); "Bộ lọc" mở bảng đầy đủ chia 5 nhóm
  * (quy mô kênh, bán hàng, tệp follower, hồ sơ KOC, điểm & trạng thái), lựa chọn kèm số KOC; cuối là độ phủ số liệu của đợt.
  */
-export async function FilterBar({ briefId, f, step, open }: { briefId: string; f: Filters; step: number; open?: boolean }) {
+export async function FilterBar({ briefId, f, step }: { briefId: string; f: Filters; step: number }) {
   const facts = await poolFacts(briefId);
   const active = activeLabels(f);
   const h = (patch: Filters) => hrefWith(f, step, patch);
@@ -215,7 +215,7 @@ export async function FilterBar({ briefId, f, step, open }: { briefId: string; f
           {active.length > 1 && <Link href={`?step=${step}${f.sort ? `&sort=${f.sort}` : ''}`} scroll={false} className="link ml-1 text-xs">Bỏ hết</Link>}
         </div>
       </div>
-      <details open={open} className="border-t border-line">
+      <details className="border-t border-line">
         <summary className="cursor-pointer px-3 py-1.5 text-xs font-medium text-accent">Bộ lọc theo số liệu ({active.length ? `${active.length} đang bật` : 'chưa bật'})</summary>
         <div className="grid gap-x-6 px-3 pb-3 lg:grid-cols-2">
           <div>
