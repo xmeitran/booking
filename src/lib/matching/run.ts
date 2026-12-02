@@ -73,6 +73,8 @@ export async function runMatching(briefId: string): Promise<string> {
   const stale = existing.filter((c) => !seen.has(`${c.platform}|${c.handle}`) && ['KO', 'POOL', 'OUT'].includes(c.stage)).map((c) => c.id);
   const t2 = Date.now();
   for (let i = 0; i < create.length; i += 1000) await db.matchCandidate.createMany({ data: create.slice(i, i + 1000), skipDuplicates: true });
+  // Đợt mới thêm hàng nghìn dòng: cập nhật thống kê ngay. Thống kê cũ (planner tưởng đợt có 1 KOC) từng làm câu đề xuất bước 3 chạy 18 s.
+  if (create.length >= 1000) await db.$executeRawUnsafe('ANALYZE "MatchCandidate"');
   // ponytail: 2 lô song song vì server DX có 2 CPU; tăng khi DB có thêm CPU.
   for (let i = 0; i < update.length; i += 1000) await Promise.all([bulkUpdate(update.slice(i, i + 500)), bulkUpdate(update.slice(i + 500, i + 1000))]);
   if (stale.length) {

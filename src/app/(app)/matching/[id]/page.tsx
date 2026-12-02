@@ -535,9 +535,11 @@ async function ContentCheck({ b, n, page, pop, listParams, sp }: Ctx) {
   const codes = contentChecksFor(b);
   const slots = parseSlots(b.slots);
   const showAll = sp.all === '1' || !slots.length;
-  const top = slots.length ? Prisma.sql`id in (select id from (
+  // id = any(array(...)): tập đề xuất tính một lần. Dạng "id in (select …)" để planner chạy lại cả bảng xếp hạng cho từng dòng
+  // khi thống kê bảng cũ (đợt mới tạo, ước 1 dòng): 18 s với đợt 5,6 nghìn KOC đang xét, bản này 34 ms.
+  const top = slots.length ? Prisma.sql`id = any(array(select id from (
       select id, kl, row_number() over (partition by kl order by total desc nulls last, handle) rn from "MatchCandidate" where "briefId" = ${b.id} and stage = 'POOL'
-    ) x where ${Prisma.join(slots.map((s) => Prisma.sql`(x.kl = ${s.kl} and x.rn <= ${s.count * SUGGEST})`), ' or ')})` : null;
+    ) x where ${Prisma.join(slots.map((s) => Prisma.sql`(x.kl = ${s.kl} and x.rn <= ${s.count * SUGGEST})`), ' or ')}))` : null;
   // KOC đã chọn gom thành khung gọn trên cùng; bảng chính bắt đầu ngay bằng KOC đang xét cần kiểm (không bỏ KOC nào).
   const chosen: Stage[] = ['APPROVED', 'CONFIRMED', 'SHORTLIST'];
   const nd = parseNeeds(b.needs);
