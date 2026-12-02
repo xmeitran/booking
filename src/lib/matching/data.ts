@@ -6,7 +6,7 @@ import { db } from '../db';
 import { brandKey } from '../booking/listing';
 import { profileInsights, USD_VND } from '../koc/kocInsights';
 import type { Benchmark, Context, History, MetricField, Metrics, MetricSrc, PastBooking, Share, Subject, Video } from './engine';
-import { CHANNEL_PLATFORMS, CHANNELS, KL_LEVELS, parseNeeds, parseRules, parseSlots, SELL_MIN, type Channel, type Slot, type KocMetrics, type MetricKey, type Outcome } from './spec';
+import { CHANNEL_PLATFORMS, CHANNELS, KL_LEVELS, parseNeeds, parseRules, parseSlots, SELL_MIN, type Channel, type Slot, type BrandRules, type KocMetrics, type MetricKey, type Outcome } from './spec';
 
 // ponytail: pool từ kho giới hạn theo GMV / follower sau khi lọc ngành và follower tối thiểu; nâng khi kho đủ sạch và cần rộng hơn.
 export const POOL_CAP = 3000;
@@ -205,7 +205,12 @@ async function loadHistories(handles: string[], kocIds: string[]) {
  * Hồ sơ ứng viên của đợt. Không truyền handles: cả pool (bước 2) = mọi KOC Danh bạ trên nền tảng của kênh + creator trong kho
  * (lọc ngành, follower tối thiểu, tối đa POOL_CAP). Có handles: chỉ các ứng viên đó (chấm lại một KOC).
  */
-const KW_CAP = 1000;
+export const KW_CAP = 1000;
+/** Follower tối thiểu khi lấy từ kho: ngưỡng thấp nhất của các cấp cần book; có cấp chưa đặt ngưỡng thì không chặn (0). */
+export function poolMinFollowers(rules: BrandRules, kls: string[]) {
+  const mins = kls.map((kl) => rules.kl[kl]?.followersMin);
+  return mins.length && mins.every((x) => x != null) ? Math.min(...(mins as number[])) : 0;
+}
 /** Từ khoá của đợt có trong tiêu đề / sản phẩm gắn của video nổi bật. */
 function keywordHits(w: WarehouseCreator, keywords: string[]) {
   if (!keywords.length || !Array.isArray(w.topVideos)) return [];
@@ -230,8 +235,7 @@ export async function loadSubjects(ctx: Context, handles?: string[]): Promise<Su
   let wh: WarehouseCreator[] = [];
   if (handles) wh = await db.warehouseCreator.findMany({ where: { platform: { in: platforms }, handle: { in: handles } } });
   else {
-    const mins = ctx.neededKls.map((kl) => ctx.rules.kl[kl]?.followersMin);
-    const minF = mins.length && mins.every((x) => x != null) ? Math.min(...(mins as number[])) : 0;
+    const minF = poolMinFollowers(ctx.rules, ctx.neededKls);
     const cat = ctx.category ? `%${ctx.category.toLowerCase()}%` : null;
     // Creator có video / sản phẩm gắn khớp từ khoá của đợt: thêm vào dù không đúng ngành (tối đa KW_CAP người, GMV cao trước).
     const kwPatterns = ctx.keywords.map((k) => `%${k}%`);

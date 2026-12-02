@@ -9,10 +9,10 @@ import { FEE_DIVISOR } from '@/lib/koc/kocInsights';
 import { PRICE_TYPES } from '@/lib/booking/listing';
 import { aiOn } from '@/lib/matching/ai';
 import type { Finding, ScoreResult } from '@/lib/matching/engine';
-import { planSlots, topVideosOf } from '@/lib/matching/data';
+import { KW_CAP, planSlots, POOL_CAP, poolMinFollowers, topVideosOf } from '@/lib/matching/data';
 import { contentChecksFor, matchRuns } from '@/lib/matching/run';
 import {
-  capOf, criterion, DECISIONS, KL_LEVELS, KO, koLabel, KPI, OBJECTIVE_LABEL, parseKpi, parseNeeds, parseRules, parseSlots, STAGE_ORDER, STAGES, STEP_PICKED, STEP_WORKING, STEPS,
+  capOf, criterion, DECISIONS, KL_LEVELS, KL_METRICS, KO, koLabel, KPI, OBJECTIVE_LABEL, parseKpi, parseNeeds, parseRules, parseSlots, STAGE_ORDER, STAGES, STEP_PICKED, STEP_WORKING, STEPS,
   type Declare, type KpiKey, type Outcome, type Stage,
 } from '@/lib/matching/spec';
 import { categoryOf } from '@/lib/matching/categories';
@@ -333,13 +333,13 @@ function Slots({ fill, label }: { fill: Awaited<ReturnType<typeof slotFill>>; la
   );
 }
 
-/** Đếm KOC theo lý do loại (hệ thống loại, không khớp yêu cầu, B2C loại). */
-const reasons = (briefId: string) => db.$queryRaw<{ code: string; n: number }[]>`
-  select code, count(*)::int n from (
-    select k->>'code' code from "MatchCandidate" c, jsonb_array_elements(c.knockouts) k where c."briefId" = ${briefId} and c.stage = 'KO'
-    union all select 'POOL' from "MatchCandidate" where "briefId" = ${briefId} and stage = 'OUT'
-    union all select "rejectCode" from "MatchCandidate" where "briefId" = ${briefId} and stage = 'REJECTED' and "rejectCode" is not null
-  ) x group by 1 order by 2 desc`;
+/** Số KOC theo từng quy tắc của bước 2: mã loại tự động (KO) và lý do không khớp (OUT: cấp, ngành, không còn trong lần tìm này). */
+const funnel = async (briefId: string) => new Map((await db.$queryRaw<{ k: string; n: number }[]>`
+  select k, count(*)::int n from (
+    select e->>'code' k from "MatchCandidate" c, jsonb_array_elements(c.knockouts) e where c."briefId" = ${briefId} and c.stage = 'KO'
+    union all select case when flags->0->>'detail' like 'Cấp %' then 'OUT_KL' when flags->0->>'detail' like 'Hàng ngành %' then 'OUT_CAT' else 'OUT_OLD' end
+      from "MatchCandidate" where "briefId" = ${briefId} and stage = 'OUT'
+  ) x group by 1`).map((r) => [r.k, r.n]));
 const canKeepFor = (b: Brief, me: Ctx['me']) => can(me, 'match.approve') || parseRules(b.brandRef?.rules).exceptionApprover === me.id;
 /** Nguồn KOC: Danh bạ (lấy từ Lark Base) hay ngoài Danh bạ (DWH của Tech). */
 const Source = ({ c }: { c: MatchCandidate }) => c.kocId
@@ -347,44 +347,108 @@ const Source = ({ c }: { c: MatchCandidate }) => c.kocId
   : <span className="pill bg-sunken text-ink-2" title="KOC ngoài Danh bạ, lấy từ DWH của Tech">Ngoài Danh bạ · DWH Tech</span>;
 
 // ---------------------------------------------------------------- Bước 2. Tìm & Lọc KOC
+/** Một bước của phễu tìm KOC: số thứ tự, tên, số KOC; bên dưới là các quy tắc của bước. */
+const FlowStep = ({ i, title, n, tone, children }: { i: number; title: string; n: number; tone: string; children: React.ReactNode }) => (
+  <li className="grid grid-cols-[1.5rem_1fr] gap-x-3 border-b border-line py-3 first:pt-1 last:border-0 last:pb-1">
+    <span className={`grid size-6 place-items-center rounded-full text-xs font-semibold ${tone}`}>{i}</span>
+    <div className="min-w-0">
+      <div className="flex items-baseline justify-between gap-3"><h3 className="text-sm font-semibold">{title}</h3><span className="shrink-0 text-base font-semibold tabular-nums">{fmtNum(n)} <span className="text-xs font-normal text-ink-3">KOC</span></span></div>
+      <ul className="mt-1.5 space-y-1">{children}</ul>
+    </div>
+  </li>
+);
+/** Một quy tắc và số KOC dính quy tắc đó (bấm số để lọc danh sách bên dưới). */
+const Rule = ({ n, href, children }: { n?: number; href?: string; children: React.ReactNode }) => (
+  <li className="flex items-start justify-between gap-4 text-[13px] text-ink-2">
+    <span className="min-w-0">{children}</span>
+    {n != null && (href && n > 0 ? <Link href={href} scroll={false} className="link shrink-0 tabular-nums">{fmtNum(n)}</Link> : <span className="shrink-0 tabular-nums text-ink-3">{fmtNum(n)}</span>)}
+  </li>
+);
 /**
  * Màn sàng lọc tập KOC hệ thống tìm được: phễu (tìm được → không khớp / bị loại theo lý do → đang xét), KOC đang xét theo cấp
  * so với số cần book, rồi bảng số liệu từng cột để lọc thô bằng bộ lọc. Không chọn KOC ở đây (chọn ở bước 3).
  */
 async function FindFilter({ b, me, n, page, pop, listParams, sp }: Ctx) {
   if (!b.ranAt) return <><Todo briefId={b.id} step={2} /><NotRun /></>;
-  const [{ rows, total }, byCode, src, fill] = await Promise.all([
-    listPage(b, sp, page), reasons(b.id),
+  const [{ rows, total }, by, src, fill] = await Promise.all([
+    listPage(b, sp, page), funnel(b.id),
     db.$queryRaw<{ ours: number; dwh: number }[]>`select count(*) filter (where "kocId" is not null)::int ours, count(*) filter (where "kocId" is null)::int dwh from "MatchCandidate" where "briefId" = ${b.id}`,
     slotFill(b, ['POOL', 'SHORTLIST', 'CONFIRMED', 'APPROVED']),
   ]);
   const canKeep = canKeepFor(b, me);
-  const all = allCount(n);
-  const out = n.OUT ?? 0, ko = (n.KO ?? 0) + (n.REJECTED ?? 0), keep = pickedCount(2, n);
-  const Box = ({ label, value, note, tone }: { label: string; value: number; note?: string; tone?: string }) => (
-    <div className={`rounded-md border px-3 py-2 ${tone ?? 'border-line bg-surface'}`}><div className="text-xs text-ink-3">{label}</div><div className="text-lg font-semibold tabular-nums">{fmtNum(value)}</div>{note && <div className="text-2xs text-ink-3">{note}</div>}</div>
-  );
+  const keep = pickedCount(2, n);
+  // Quy tắc viết bằng yêu cầu ở bước 1 (giống loadSubjects, outOfPool, dataKnockouts).
+  const rules = parseRules(b.brandRef?.rules);
+  const nd = parseNeeds(b.needs);
+  const p = b.product;
+  const kls = [...new Set(parseSlots(b.slots).map((s) => s.kl))];
+  const cat = b.category ?? b.brandRef?.category ?? null;
+  const catName = categoryOf(cat)?.name ?? cat;
+  const minF = poolMinFollowers(rules, kls);
+  const kw = [...new Set((nd.keywords ?? []).filter((k) => k.trim().length >= 3))];
+  const klRule = KL_LEVELS.some((lv) => rules.kl[lv]?.followersMin != null);
+  const brand = b.brandRef?.name ?? b.brand;
+  const regions = p?.regions.length ? p.regions : nd.regions ?? [];
+  const k9 = kls.flatMap((kl) => {
+    const r = rules.kl[kl];
+    const must = new Set(r?.must ?? ['followersMin', 'viewsMin']);
+    const parts = KL_METRICS.filter(([k]) => r?.[k] != null && must.has(k)).map(([k, label]) => `${label.toLowerCase()} ${fmtNum(r![k] as number)}`);
+    return parts.length ? [`${kl}: ${parts.join(', ')}`] : [];
+  });
+  const k10 = [p?.femaleMin != null && `nữ từ ${p.femaleMin}%`, p?.age18_34Min != null && `18–34 tuổi từ ${p.age18_34Min}%`, regions.length && p?.regionMin != null && `ở ${regions.join(', ')} từ ${p.regionMin}%`].filter(Boolean);
+  const koRules: [string, React.ReactNode][] = [
+    ['BL', 'Đang trong blacklist của Danh bạ'],
+    ...(b.excludeHandles.length ? [['I36', `Nằm trong ${b.excludeHandles.length} KOC brand không muốn dùng`] as [string, string]] : []),
+    ...(brand ? [
+      ['BR', <>Lần đánh giá gần nhất cho <b>{brand}</b> là &quot;Không phù hợp&quot;</>],
+      ['K6', <>Đã book <b>{brand}</b> cách ngày air dưới <b>{rules.cooldownDays} ngày</b></>],
+    ] as [string, React.ReactNode][] : []),
+    ...(b.airMonth ? [['K7', <>Tháng air <b>{air(b.airMonth, null)}</b> đang chạy cho brand cùng tập đoàn / ngành con</>] as [string, React.ReactNode]] : []),
+    ['K9', k9.length ? <>Dưới mức brand đặt cho cấp KOC: {k9.join(' · ')}</> : <span className="text-ink-3">Brand chưa đặt follower / view tối thiểu cho các cấp cần book: không loại theo mục này</span>],
+    ...(k10.length ? [['K10', <>Tệp follower không đạt: {k10.join(', ')}</>] as [string, React.ReactNode]] : []),
+    ...(b.objective === 'Convert' && (b.channel === 'TikTok' || b.channel === 'Shopee') ? [['K13', 'Không có video gắn giỏ, lượt bán hay GMV trong 30 ngày (mục tiêu bán hàng)'] as [string, string]] : []),
+    ['K15', 'Tác phong: huỷ job, trễ hơn 2 ngày ở 2/3 job gần nhất, bị chấm "Khó phối hợp" hoặc lỗi content M3 trong 6 tháng'],
+  ];
+  const other = [...by.keys()].filter((k) => !k.startsWith('OUT_') && !koRules.some(([c]) => c === k));
+  const codeHref = (code: string) => hrefWith(sp, 2, { code, stage: '' });
   return (
     <>
       <Todo briefId={b.id} step={2} />
-      <Panel title="Tập KOC của đợt">
-        <div className="grid items-stretch gap-2 sm:grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr]">
-          <Box label="Hệ thống tìm được" value={all} note={`${fmtNum(src[0]?.ours ?? 0)} trong Danh bạ · ${fmtNum(src[0]?.dwh ?? 0)} ngoài Danh bạ`} />
-          <span className="hidden self-center text-ink-3 sm:block">→</span>
-          <Box label="Không khớp ngành / cấp KOC" value={out} note="Bán ít hàng ngành của brand, hoặc cấp không cần book" />
-          <span className="hidden self-center text-ink-3 sm:block">→</span>
-          <Box label="Bị loại" value={ko} note="Theo quy tắc brand hoặc Booker loại" tone="border-critical/30 bg-critical-soft/30" />
-          <span className="hidden self-center text-ink-3 sm:block">→</span>
-          <Box label="Còn lại, đi tiếp bước 3" value={keep} tone="border-positive/40 bg-positive-soft/40" />
-        </div>
-        {byCode.length > 0 && (
-          <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="text-ink-3">Lý do bị loại (bấm để xem):</span>
-            {byCode.map((c) => <Link key={c.code} href={hrefWith(sp, 2, { code: sp.code === c.code ? '' : c.code, stage: '' })} scroll={false} className={`pill ${sp.code === c.code ? 'bg-accent text-surface' : 'bg-critical-soft text-critical'}`} title={KO[c.code as keyof typeof KO]?.rule}>{koLabel(c.code)}: {fmtNum(c.n)}</Link>)}
-          </div>
-        )}
-        {fill.slots.length > 0 && <div className="mt-2 flex flex-wrap items-center gap-2 text-xs"><span className="text-ink-3">KOC còn lại theo cấp / số cần book:</span><Slots fill={fill} label="đang có" /></div>}
-        <p className="mt-2 text-xs text-ink-3">KOC thiếu dữ liệu không bị loại tự động. {canKeep ? 'Loại sai: chọn "Giữ lại".' : 'Loại sai: Lead chọn "Giữ lại".'}</p>
+      <Panel title={<>Hệ thống tìm và lọc KOC thế nào <span className="text-[13px] font-normal text-ink-3">· theo yêu cầu ở bước 1, lần tìm {fmtDate(b.ranAt)}</span></>} action={<Link href={`/matching/${b.id}?step=1`} className="btn h-8 px-3 text-xs">Xem yêu cầu</Link>}>
+        {+b.updatedAt - +b.ranAt > 5000 && <p className="mb-2 rounded-md bg-warning-soft px-3 py-1.5 text-xs text-warning">Yêu cầu đã sửa sau lần tìm này: số KOC bên dưới vẫn theo yêu cầu cũ. Bấm &quot;Tìm lại KOC&quot; để lọc theo yêu cầu mới.</p>}
+        <ol>
+          <FlowStep i={1} title="Lấy KOC từ Danh bạ và kho dữ liệu" n={allCount(n)} tone="bg-accent text-surface">
+            <Rule n={src[0]?.ours ?? 0}><b>Danh bạ</b> (Lark Base): mọi KOC có kênh <b>{b.channel}</b></Rule>
+            <Rule n={src[0]?.dwh ?? 0}>
+              <b>Kho dữ liệu</b> (DWH): KOC <b>{b.channel}</b>
+              {cat ? <> bán hàng ngành <b>{catName}</b> từ <b>{rules.industryGmvMin}%</b> GMV (KOC chưa có số theo ngành vẫn lấy)</> : null}
+              {minF ? <>, follower từ <b>{fmtNum(minF)}</b></> : null}; lấy {fmtNum(POOL_CAP)} KOC có GMV 30 ngày cao nhất
+              {kw.length ? <>; thêm tối đa {fmtNum(KW_CAP)} KOC có video nhắc từ khoá <b>{kw.slice(0, 4).join(', ')}{kw.length > 4 ? '…' : ''}</b> (bỏ qua điều kiện ngành)</> : null}
+            </Rule>
+            {b.includeHandles.length > 0 && <Rule>KOC brand chỉ định ({b.includeHandles.length}): luôn lấy và không bị lọc</Rule>}
+            {!cat && <Rule><span className="text-warning">Đợt chưa chọn ngành hàng: kho lấy KOC GMV cao nhất mọi ngành. Chọn ngành ở &quot;Sửa yêu cầu&quot; để lọc đúng hơn.</span></Rule>}
+          </FlowStep>
+          <FlowStep i={2} title="Bỏ KOC không khớp yêu cầu (vẫn giữ, xếp cuối danh sách)" n={n.OUT ?? 0} tone="bg-sunken text-ink-2">
+            {kls.length
+              ? <Rule n={by.get('OUT_KL') ?? 0} href={codeHref('POOL')}>Cấp KOC (khung lương KL) không nằm trong số cần book: <b>{kls.join(', ')}</b></Rule>
+              : <Rule><span className="text-ink-3">Đợt chưa ghi cần bao nhiêu KOC mỗi cấp: không lọc theo cấp</span></Rule>}
+            {cat
+              ? <Rule n={by.get('OUT_CAT') ?? 0} href={codeHref('POOL')}>Hàng ngành <b>{catName}</b> dưới <b>{rules.industryGmvMin}%</b> GMV của kênh (trừ KOC khớp từ khoá)</Rule>
+              : <Rule><span className="text-ink-3">Không lọc theo ngành (đợt chưa chọn ngành hàng)</span></Rule>}
+            {(by.get('OUT_OLD') ?? 0) > 0 && <Rule n={by.get('OUT_OLD')} href={codeHref('POOL')}>Có ở lần tìm trước, lần này không còn trong kết quả</Rule>}
+            {kls.length > 0 && <li className="text-xs text-ink-3">Cấp KOC lấy từ Danh bạ (theo booking trên Lark). KOC ngoài Danh bạ {klRule ? 'được suy cấp theo follower tối thiểu brand đặt cho từng cấp' : 'chưa có cấp nên không bị bỏ ở mục này'}.</li>}
+          </FlowStep>
+          <FlowStep i={3} title="Loại theo quy tắc của brand và lịch sử với UpBase" n={(n.KO ?? 0) + (n.REJECTED ?? 0)} tone="bg-critical-soft text-critical">
+            {koRules.map(([code, text]) => <Rule key={code} n={by.get(code) ?? 0} href={codeHref(code)}>{text}</Rule>)}
+            {other.map((code) => <Rule key={code} n={by.get(code)} href={codeHref(code)}>{koLabel(code)}</Rule>)}
+            {(n.REJECTED ?? 0) > 0 && <Rule n={n.REJECTED} href={hrefWith(sp, 2, { stage: 'REJECTED', code: '' })}>B2C loại tay ở bước 3–5</Rule>}
+            <li className="text-xs text-ink-3">Một KOC có thể trượt nhiều quy tắc. KOC thiếu số liệu không bị loại. {canKeep ? 'Loại sai: chọn "Giữ lại".' : 'Loại sai: Lead chọn "Giữ lại".'}</li>
+          </FlowStep>
+          <FlowStep i={4} title="Còn lại, đi tiếp bước 3" n={keep} tone="bg-positive text-surface">
+            <li className="text-[13px]">Xếp theo điểm sơ bộ, cao trước. Bước 3 xem kênh rồi chọn hoặc loại.</li>
+            {fill.slots.length > 0 && <li className="flex flex-wrap items-center gap-2 text-xs"><span className="text-ink-3">Theo cấp / số cần book:</span><Slots fill={fill} label="đang có" /></li>}
+          </FlowStep>
+        </ol>
       </Panel>
       <Panel title={<>Sàng lọc theo số liệu <span className="text-[13px] font-normal text-ink-3">· {fmtNum(total)} KOC khớp bộ lọc</span></>}>
         <FilterBar briefId={b.id} f={sp} step={2} open />
