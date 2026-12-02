@@ -124,15 +124,17 @@ export async function runNow(_: string | null, fd: FormData): Promise<string | n
   if (matchRuns.get(id) && !matchRuns.get(id)!.error) return 'Đợt này đang tìm KOC (bạn hoặc người khác vừa bấm). Chờ xong rồi xem lại.';
   matchRuns.set(id, { at: new Date() });
   after(async () => {
-    let msg: string;
+    const t0 = Date.now();
+    let msg: string, timing: string | undefined;
     try {
-      msg = await runMatching(id);
+      ({ note: msg, timing } = await runMatching(id));
       matchRuns.delete(id);
     } catch (e) {
       msg = `Lỗi: ${e instanceof Error ? e.message : String(e)}`;
       matchRuns.set(id, { at: new Date(), error: msg });
     }
-    await audit(me.id, 'MatchBrief', id, 'Chạy matching', { msg });
+    // Thời gian từng khâu lưu cùng nhật ký: log container mất khi deploy.
+    await audit(me.id, 'MatchBrief', id, 'Chạy matching', { msg, timing, seconds: Math.round((Date.now() - t0) / 100) / 10 });
   });
   redirect(back(id, 2));
 }
