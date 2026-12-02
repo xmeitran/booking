@@ -5,7 +5,7 @@ import { db } from '@/lib/db';
 import { fmtDate, fmtNum, fmtPct, fmtShort, fmtVnd } from '@/lib/format';
 import { PRICE_TYPES } from '@/lib/booking/listing';
 import { RATING_TAGS } from '@/lib/koc/kocDirectory';
-import type { Finding, MetricField, Metrics, Part, ScoreResult } from '@/lib/matching/engine';
+import { enoughData, type Finding, type MetricField, type Metrics, type Part, type ScoreResult } from '@/lib/matching/engine';
 import { topVideosOf } from '@/lib/matching/data';
 import { contentChecksFor } from '@/lib/matching/run';
 import { SRC } from '@/lib/matching/explain';
@@ -248,7 +248,7 @@ async function PriceHistory({ c }: { c: MatchCandidate }) {
     <div className="mb-3 rounded-md border border-line">
       <div className="border-b border-line bg-sunken px-3 py-1.5 text-xs font-medium text-ink-2">Lịch sử giá của KOC{koc?.rateCard ? ` · giá tham khảo Danh bạ / Lark: ${fmtVnd(koc.rateCard)}` : ''}</div>
       <table className="tbl text-xs"><tbody>
-        {rows.slice(0, 8).map((r, i) => <tr key={i}><td className="whitespace-nowrap text-ink-3">{r.at ? fmtDate(r.at) : r.when ?? '—'}</td><td>{r.what}</td><td className="text-right tabular-nums">{fmtVnd(r.price)}</td><td className="text-ink-3">{r.from}</td></tr>)}
+        {rows.slice(0, 8).map((r, i) => <tr key={i}><td className="whitespace-nowrap text-ink-3">{r.at ? fmtDate(r.at) : r.when ?? '—'}</td><td>{r.what}</td><td className="text-right whitespace-nowrap tabular-nums">{fmtVnd(r.price)}</td><td className="whitespace-nowrap text-ink-3">{r.from}</td></tr>)}
       </tbody></table>
     </div>
   );
@@ -367,7 +367,7 @@ async function Score({ c, d, s, hidden, go }: P & { d: CandData; s: ScoreResult 
   return (
     <form action={saveManual}>{hidden}
       <details className="mb-3 rounded-md border border-line px-3 py-2" open={!left}>
-        <summary className="cursor-pointer text-[13px] font-medium">Điểm phù hợp {s?.total != null && <span className="font-normal text-ink-3">· {left ? `sơ bộ ${Math.round(s.total)}` : `${Math.round(s.total)}/100`}</span>}</summary>
+        <summary className="cursor-pointer text-[13px] font-medium">Điểm phù hợp {s?.total != null && <span className="font-normal text-ink-3">· {!left ? `${Math.round(s.total)}/100` : enoughData(s) ? `sơ bộ ${Math.round(s.total)}` : 'chưa đủ số liệu để chấm sơ bộ'}</span>}</summary>
         <div className="mt-2"><ScoreBreakdown score={s} /></div>
         <Link href={go('calc')} scroll={false} className="btn mt-2 h-8 px-3 text-xs">Phân tích điểm</Link>
       </details>

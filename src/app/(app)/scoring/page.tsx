@@ -186,7 +186,7 @@ export default async function ScoringPage({ searchParams }: { searchParams: Prom
           ))}
         </ol>
         <p className="mt-3 rounded-md bg-accent-soft px-3 py-2 text-[13px] text-accent">
-          <b>Không tạm tính:</b> mục chưa có số liệu hoặc Booker chưa chấm là <b>còn thiếu</b>, không cộng điểm mặc định. KOC còn thiếu mục hiện "Chưa đủ điểm" kèm số mục đã có (VD 9/14 mục); số điểm lúc đó chỉ để xếp thứ tự. <b>{required}</b> luôn do Booker chấm (AI chỉ gợi ý).
+          <b>Không tạm tính:</b> mục chưa có số liệu hoặc Booker chưa chấm là <b>còn thiếu</b>, không cộng điểm mặc định. KOC còn thiếu mục hiện "Chưa đủ điểm" kèm số mục đã có (VD 9/14 mục); số điểm lúc đó chỉ để xếp thứ tự. KOC có số liệu dưới một nửa số tiêu chí máy tính thì không hiện điểm sơ bộ (hiện "Chưa đủ số liệu") và xếp sau. <b>{required}</b> luôn do Booker chấm (AI chỉ gợi ý).
           <span className="mt-1 block">Mục Booker chấm bằng mắt (kênh TikTok): {CRITERIA.filter((c) => !c.auto && !c.channels).map((c) => `${c.label}${REQUIRED_MANUAL.includes(c.id) ? ' *' : ''}`).join(' · ')}; cộng các tiêu chí riêng brand chọn (mục 5).</span>
         </p>
       </Section>

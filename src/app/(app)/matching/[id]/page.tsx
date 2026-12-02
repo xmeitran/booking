@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Prisma, type MatchCandidate } from '@prisma/client';
-import { ActionForm, AutoRefresh, Dialog } from '@/components/ui';
+import { ActionForm, AutoRefresh } from '@/components/ui';
 import { Pager, pageOf } from '@/components/Pager';
 import { db } from '@/lib/db';
 import { fmtDate, fmtNum, fmtPct, fmtShort, fmtVnd, fmtVndShort } from '@/lib/format';
@@ -13,13 +13,14 @@ import { KW_CAP, planSlots, POOL_CAP, poolMinFollowers, topVideosOf } from '@/li
 import { contentChecksFor, matchRuns } from '@/lib/matching/run';
 import {
   capOf, criterion, DECISIONS, KL_LEVELS, KL_METRICS, KO, koLabel, KPI, OBJECTIVE_LABEL, parseKpi, parseNeeds, parseRules, parseSlots, STAGE_ORDER, STAGES, STEP_PICKED, STEP_WORKING, STEPS,
-  type Declare, type KpiKey, type Outcome, type Stage,
+  type Declare, type KpiKey, type Outcome, type Slot, type Stage,
 } from '@/lib/matching/spec';
-import { categoryOf } from '@/lib/matching/categories';
+import { categoryNames, categoryOf, splitCats } from '@/lib/matching/categories';
 import { airResult, type DwhResult } from '@/lib/warehouse/bookingResults';
 import { can, requireUser } from '@/lib/auth/session';
 import { deleteBrief, pick, productsOf, pushToListing, restoreCandidate, runNow, saveQuotes, unshortlist } from '../actions';
-import { AiBriefBox, BriefForm } from '../BriefForm';
+import { AiBriefBox, BriefForm, type Inherit } from '../BriefForm';
+import type { BrandOpt, ProductOpt } from '../ProductPicker';
 import { Audience, channelUrl, CpvTag, currentStep, Findings, GroupStrip, KocCell, StageChip, Stepper, TierChip, Todo, TopCategory, Total, type CandData } from '../parts';
 import { FILTER_KEYS, FilterBar, filterSql, hrefWith, orderSql, type Filters } from './filters';
 import { CandidateDialog, type Mode } from './CandidateDialog';
@@ -49,7 +50,7 @@ export default async function BriefPage({ params, searchParams }: { params: Prom
   const grouped = await db.matchCandidate.groupBy({ by: ['stage'], where: { briefId: id }, _count: true });
   const n = Object.fromEntries(grouped.map((g) => [g.stage, g._count])) as Partial<Record<Stage, number>>;
   const asked = Number(sp.step) || 0;
-  const step = Math.min(STEPS.length, Math.max(1, OLD_STEP[asked] ?? (asked || currentStep(b, n))));
+  const step = sp.edit ? 1 : Math.min(STEPS.length, Math.max(1, OLD_STEP[asked] ?? (asked || currentStep(b, n))));
   // Số trên từng bước = số KOC qua bước đó; danh sách của bước vẫn hiện đủ mọi KOC.
   const stepCounts: Record<number, number | undefined> = b.ranAt
     ? Object.fromEntries(Object.entries(STEP_PICKED).map(([k, st]) => [k, st.reduce((x, y) => x + (n[y] ?? 0), 0)]))
@@ -59,15 +60,16 @@ export default async function BriefPage({ params, searchParams }: { params: Prom
   const base = `/matching/${id}?${new URLSearchParams([['step', String(step)], ...(sp.page ? [['page', sp.page]] : []), ...filters])}`;
   const pop = (cid: string, m: Mode) => `${base}&c=${cid}&m=${m}`;
   const listParams = new URLSearchParams([['step', String(step)], ...filters]);
+  const editing = step === 1;
   const [brands, products, fromPlan, ai] = await Promise.all([
-    sp.edit ? db.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true, category: true } }) : [],
-    sp.edit && b.brandId ? productsOf(b.brandId) : [],
-    sp.edit && !parseSlots(b.slots).length ? planSlots(b.planLineId) : [],
+    editing ? db.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true, category: true } }) : [],
+    editing && b.brandId ? productsOf(b.brandId) : [],
+    editing && !parseSlots(b.slots).length ? planSlots(b.planLineId) : [],
     aiOn(),
   ]);
   const run = matchRuns.get(id);
   const running = !!run && !run.error;
-  const ctx = { b, me, n, step, page, base, pop, listParams, sp, ai, running };
+  const ctx = { b, me, n, step, page, base, pop, listParams, sp, ai, running, form: { brands, products, fromPlan } };
 
   return (
     <>
@@ -83,7 +85,7 @@ export default async function BriefPage({ params, searchParams }: { params: Prom
           {b.runNote && <p className="mt-0.5 text-xs text-ink-3">Lần tìm gần nhất {fmtDate(b.ranAt)}: {b.runNote}</p>}
         </div>
         <div className="flex flex-wrap items-start gap-2">
-          <Link href={`/matching/${id}?step=${step}&edit=1`} className="btn">Sửa yêu cầu</Link>
+          {step !== 1 && <Link href={`/matching/${id}?step=1`} className="btn">Sửa yêu cầu</Link>}
           <RunButton b={b} running={running} />
         </div>
       </div>
@@ -101,37 +103,21 @@ export default async function BriefPage({ params, searchParams }: { params: Prom
       {step === 6 && <AfterAir {...ctx} />}
 
       {sp.c && <CandidateDialog cid={sp.c} mode={(sp.m as Mode) || 'detail'} from={sp.from as Mode | undefined} brief={b} me={me} step={step} page={sp.page} base={base} err={sp.err} />}
-      {sp.edit && (
-        <Dialog title="Sửa yêu cầu của đợt" closeHref={`/matching/${id}?step=${step}`} wide>
-          {ai && <div className="mb-4"><AiBriefBox briefId={b.id} plan={b.plan} /></div>}
-          <BriefForm brief={b} brands={brands} products={products} planSlots={fromPlan} cancel={`/matching/${id}?step=${step}`} />
-          {(can(me, 'brief.deleteAny') || b.createdById === me.id) && (
-            <form action={deleteBrief} className="mt-4 border-t border-line pt-4">
-              <input type="hidden" name="id" value={b.id} />
-              <button className="btn btn-danger">Xoá đợt này</button>
-            </form>
-          )}
-        </Dialog>
-      )}
     </>
   );
 }
 
 type Brief = NonNullable<Awaited<ReturnType<typeof db.matchBrief.findUnique<{ where: { id: string }; include: { brandRef: true; product: { include: { store: true } }; createdBy: { select: { name: true } }; planLine: { include: { plan: { select: { id: true; name: true } } } } } }>>>>;
-type Ctx = { b: Brief; me: Awaited<ReturnType<typeof requireUser>>; n: Partial<Record<Stage, number>>; step: number; page: number; base: string; pop: (cid: string, m: Mode) => string; listParams: URLSearchParams; sp: Search; ai: boolean; running: boolean };
+type Ctx = {
+  b: Brief; me: Awaited<ReturnType<typeof requireUser>>; n: Partial<Record<Stage, number>>; step: number; page: number; base: string; pop: (cid: string, m: Mode) => string;
+  listParams: URLSearchParams; sp: Search; ai: boolean; running: boolean; form: { brands: BrandOpt[]; products: ProductOpt[]; fromPlan: Slot[] };
+};
 
 const Panel = ({ title, action, children }: { title: React.ReactNode; action?: React.ReactNode; children: React.ReactNode }) => (
   <section className="mb-4 rounded-lg border border-line bg-surface px-5 py-4 shadow-[0_1px_3px_rgba(16,24,40,0.08)]">
     <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><h2 className="text-base font-semibold">{title}</h2>{action}</div>
     {children}
   </section>
-);
-/** Một dòng thông tin; thiếu thì ghi "Chưa có" và (nếu có) hậu quả khi thiếu. */
-const Row = ({ k, v, miss }: { k: string; v: React.ReactNode; miss?: string }) => (
-  <div className="flex gap-3 border-b border-line py-1.5 text-[13px] last:border-0">
-    <dt className="w-44 shrink-0 text-ink-3">{k}</dt>
-    <dd className="min-w-0 flex-1 whitespace-pre-line">{v || v === 0 ? v : <span className={miss ? 'text-warning' : 'text-ink-3'}>Chưa có{miss ? `: ${miss}` : ''}</span>}</dd>
-  </div>
 );
 /** Nút Tìm KOC: chạy ngầm, đang chạy thì khoá. */
 const RunButton = ({ b, running, small }: { b: Brief; running: boolean; small?: boolean }) => (
@@ -173,57 +159,63 @@ async function SourceInfo() {
   );
 }
 
-async function Inputs({ b }: Ctx) {
+/** Bước 1: sửa yêu cầu ngay trên trang (không mở hộp thoại), gọn trên một màn hình. */
+function Inputs({ b, me, ai, form }: Ctx) {
   const brand = b.brandRef;
   const p = b.product;
   const rules = parseRules(brand?.rules);
-  const slots = parseSlots(b.slots);
   const nd = parseNeeds(b.needs);
-  const kpi = parseKpi(b.kpi);
-  const brandLink = brand ? `/catalog/${brand.id}` : '/catalog';
-  const gender = nd.targetGender || p?.targetGender;
-  const ageMin = nd.ageMin ?? p?.ageMin, ageMax = nd.ageMax ?? p?.ageMax;
-  const regions = p?.regions.length ? p.regions : nd.regions ?? [];
-  const competitors = [...new Set([...(brand?.competitors ?? []), ...(nd.competitors ?? [])])];
-  const banned = [...new Set([...(brand?.bannedClaims ?? []), ...(p?.bannedWords ?? []), ...(nd.bannedWords ?? [])])];
   const kls = KL_LEVELS.filter((lv) => rules.kl[lv]?.followersMin != null);
+  // Thông tin khai ở Danh mục, luôn áp dụng cùng ô của đợt (buildContext): hiện dưới ô để thấy đủ.
+  const inherit: Inherit = {
+    gender: p?.targetGender, ageMin: p?.ageMin, ageMax: p?.ageMax, regions: p?.regions ?? [], usp: p?.usp ?? brand?.usp,
+    competitors: brand?.competitors ?? [], banned: [...new Set([...(brand?.bannedClaims ?? []), ...(p?.bannedWords ?? [])])], exclusions: p?.exclusions ?? [],
+  };
+  // Ô còn trống và hậu quả: một dòng, rê chuột xem hậu quả.
+  const miss: [string, string][] = [
+    [!brand ? 'Brand' : '', 'không lọc được theo ngành, không kiểm được trùng booking'],
+    [!(b.category ?? brand?.category) ? 'Ngành hàng' : '', 'không lọc KOC theo ngành, không chấm được "Niche & ngành"'],
+    [!b.airMonth ? 'Tháng air' : '', 'không kiểm được KOC vừa book gần ngày air'],
+    [!parseSlots(b.slots).length ? 'Số KOC theo cấp' : '', 'hệ thống tìm mọi cấp KOC'],
+    [!(nd.targetGender || nd.ageMin || nd.ageMax || nd.regions?.length || p?.targetGender || p?.ageMin || p?.regions.length) ? 'Khách hàng (TA)' : '', 'máy không chấm được "Tệp follower khớp TA", Booker chấm tay ở bước 5'],
+    [!(nd.competitors?.length || brand?.competitors.length) ? 'Đối thủ' : '', 'không cảnh báo được KOC đăng sản phẩm đối thủ'],
+  ].filter(([k]) => k) as [string, string][];
   return (
-    <>
-      <Todo briefId={b.id} step={1} next={false} aside={<SourceInfo />} />
-      <div className="grid gap-4 xl:grid-cols-2">
-        <Panel title="Yêu cầu của đợt" action={<Link href={`/matching/${b.id}?step=1&edit=1`} className="btn h-8 px-3 text-xs">Sửa</Link>}>
-          <dl>
-            <Row k="Brand" v={brand?.name} miss="không lọc được theo ngành, không kiểm được trùng booking" />
-            <Row k="Sản phẩm" v={p ? `${p.name}${b.sku ? ` · SKU ${b.sku}` : ''}${p.price ? ` · ${fmtVnd(p.price)}` : ''}` : null} />
-            <Row k="Ngành hàng" v={(b.category ?? brand?.category) && `${categoryOf(b.category ?? brand?.category)?.name ?? b.category ?? brand?.category}${b.subCategory ? ` › ${b.subCategory}` : ''}`} miss='không chấm được "Niche & ngành", không lọc KOC theo ngành' />
-            <Row k="Kênh · mục tiêu" v={`${b.channel} · ${OBJECTIVE_LABEL[b.objective] ?? b.objective}${b.gmvMax ? ' · chạy GMV Max' : ''}`} />
-            <Row k="Air" v={air(b.airMonth, b.airWeek)} miss="không kiểm được KOC vừa book gần ngày air" />
-            <Row k="Cần bao nhiêu KOC" v={slots.map((s) => `${s.count} KOC ${s.kl}${s.budget ? ` (${fmtVndShort(s.budget)})` : ''}`).join(', ')} miss="hệ thống tìm mọi cấp KOC" />
-            <Row k="Tổng ngân sách" v={b.budget ? fmtVndShort(b.budget) : null} />
-            <Row k="Mục tiêu sau air" v={[b.gmvTarget && `GMV ${fmtVndShort(b.gmvTarget)}`, ...KPI.flatMap((k) => kpi[k.key] ? [`${k.label.split(' (')[0]} ${fmtNum(kpi[k.key])}`] : []), b.ctrTarget != null && `CTR ${fmtPct(b.ctrTarget)}`, b.crTarget != null && `CR ${fmtPct(b.crTarget)}`].filter(Boolean).join(' · ')} />
-          </dl>
-        </Panel>
-        <Panel title="Yêu cầu nội dung" action={<Link href={`/matching/${b.id}?step=1&edit=1`} className="btn h-8 px-3 text-xs">Sửa</Link>}>
-          <dl>
-            <Row k="Tóm tắt" v={nd.summary} />
-            <Row k="Khách hàng (TA)" v={[gender, (ageMin || ageMax) && `${ageMin ?? '?'}–${ageMax ?? '?'} tuổi`, regions.length && regions.join(', ')].filter(Boolean).join(', ')} miss='máy không chấm được "Tệp follower khớp TA", Booker phải chấm tay ở bước 5' />
-            <Row k="Thông điệp" v={nd.usp ?? p?.usp ?? brand?.usp} />
-            <Row k="Đối thủ" v={competitors.join(', ')} miss="không cảnh báo được KOC đăng sản phẩm đối thủ" />
-            <Row k="Từ bị cấm" v={banned.join(', ')} />
-            <Row k="KOC không muốn" v={[...(p?.exclusions ?? []), ...(nd.exclusions ?? [])].join('\n')} />
-            <Row k="Từ khoá tìm thêm KOC" v={nd.keywords?.length ? <span className="flex flex-wrap gap-1">{nd.keywords.map((k) => <span key={k} className="pill bg-accent-soft text-accent">{k}</span>)}</span> : null} miss="chỉ tìm KOC theo ngành của brand" />
-          </dl>
-        </Panel>
-        <Panel title="Quy tắc lọc của brand" action={brand ? <Link href={`${brandLink}?rules=1`} className="btn h-8 px-3 text-xs">Sửa ở Danh mục</Link> : undefined}>
-          <dl>
-            <Row k="Ngành của brand" v={brand?.category ?? b.category} miss='không lọc theo ngành, "Niche & ngành" phải chấm tay ở bước 5' />
-            <Row k="Follower tối thiểu" v={kls.map((lv) => `${lv}: ${fmtNum(rules.kl[lv]!.followersMin)}`).join(' · ')} miss="không lọc theo follower, không suy được cấp KOC" />
-            <Row k="Không book lại trong" v={`${rules.cooldownDays} ngày kể từ lần book trước cho brand này`} />
-            <Row k="Bán hàng ngành tối thiểu" v={`${rules.industryGmvMin}% GMV của kênh`} />
-          </dl>
-        </Panel>
+    <section className="mb-4 rounded-lg border border-line bg-surface px-5 pt-3 shadow-[0_1px_3px_rgba(16,24,40,0.08)]">
+      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+        <h2 className="text-base font-semibold">Yêu cầu của đợt</h2>
+        <p className="text-xs text-ink-3">Sửa trực tiếp rồi bấm <b>Lưu thay đổi</b> (cuối trang); sau đó <b>{b.ranAt ? 'Tìm lại KOC' : 'Tìm KOC'}</b> để áp dụng.</p>
+        <div className="ml-auto flex items-center gap-2">
+          {ai && (
+            <details className="relative">
+              <summary className="btn h-8 cursor-pointer list-none px-2.5 text-xs [&::-webkit-details-marker]:hidden">✦ AI đọc brief</summary>
+              <div className="absolute right-0 z-30 mt-1 w-[34rem] max-w-[90vw] rounded-lg bg-surface shadow-lg"><AiBriefBox briefId={b.id} plan={b.plan} /></div>
+            </details>
+          )}
+          <SourceInfo />
+        </div>
       </div>
-    </>
+      {miss.length > 0 && (
+        <p className="mb-3 rounded-md bg-warning-soft px-3 py-1.5 text-xs text-warning">
+          Còn trống: {miss.map(([k, why], i) => <span key={k} title={why} className="cursor-help underline decoration-dotted underline-offset-2">{k}{i < miss.length - 1 ? ', ' : ''}</span>)}
+          <span className="text-ink-3"> · rê chuột để xem ảnh hưởng</span>
+        </p>
+      )}
+      <BriefForm key={+b.updatedAt} brief={b} brands={form.brands} products={form.products} planSlots={form.fromPlan} inherit={inherit} />
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line py-2.5 text-xs text-ink-3">
+        <span>
+          Quy tắc lọc của brand{brand ? ` ${brand.name}` : ''}: follower tối thiểu {kls.length ? kls.map((lv) => `${lv} ${fmtNum(rules.kl[lv]!.followersMin)}`).join(', ') : <span className="text-warning">chưa đặt</span>}
+          {' · '}không book lại trong {rules.cooldownDays} ngày · bán hàng ngành từ {rules.industryGmvMin}% GMV
+          {brand && <> · <Link href={`/catalog/${brand.id}?rules=1`} className="link">Sửa ở Danh mục</Link></>}
+        </span>
+        {(can(me, 'brief.deleteAny') || b.createdById === me.id) && (
+          <form action={deleteBrief}>
+            <input type="hidden" name="id" value={b.id} />
+            <button className="text-xs text-critical hover:underline">Xoá đợt này</button>
+          </form>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -255,6 +247,11 @@ const allCount = (n: Partial<Record<Stage, number>>) => Object.values(n).reduce(
  * Dòng của bảng: KOC chưa qua bước này mờ đi, nằm dưới vạch và mặc định thu gọn (bấm ▼ để hiện; CSS .below-toggle ở globals.css).
  * Trang chỉ có KOC dưới vạch (vd đang lọc theo lý do loại) thì mở sẵn.
  */
+/** Bước chưa có KOC nào thì ghi vì sao (phần KOC chưa tới bước vẫn thu gọn bên dưới). */
+const EMPTY_STEP: Record<number, string> = {
+  3: 'Không còn KOC đang xét ở bước này.', 4: 'Chưa có KOC nào: chọn KOC ở bước 3 trước.',
+  5: 'Chưa có KOC nào: chọn KOC ở bước 3 và hỏi giá ở bước 4 trước.', 6: 'Chưa có KOC nào được đẩy sang Listing ở bước 5.',
+};
 function rowsWithDivider(rows: MatchCandidate[], step: number, cols: number, render: (c: MatchCandidate, dim: string) => React.ReactNode) {
   const out: React.ReactNode[] = [];
   const below = rows.filter((c) => !active(step, c.stage)).length;
@@ -263,10 +260,11 @@ function rowsWithDivider(rows: MatchCandidate[], step: number, cols: number, ren
     const on = active(step, c.stage);
     if (!on && !divided) {
       divided = true;
+      if (!out.length && EMPTY_STEP[step]) out.push(<tr key="empty"><td colSpan={cols} className="py-6 text-center text-[13px] text-ink-3">{EMPTY_STEP[step]}</td></tr>);
       out.push(
         <tr key="divider"><td colSpan={cols} className="bg-sunken py-1.5 text-center text-xs text-ink-2">
           <label className="cursor-pointer hover:text-ink">
-            <input type="checkbox" className="below-toggle sr-only" defaultChecked={out.length === 0} />
+            <input type="checkbox" className="below-toggle sr-only" defaultChecked={out.length === 0 && !EMPTY_STEP[step]} />
             <span className="below-show">▼ Hiện</span><span className="below-hide">▲ Ẩn</span> {below} KOC chưa tới bước này hoặc đã bị loại <span className="text-ink-3">(vẫn giữ để xem lại, không bị xoá)</span>
           </label>
         </td></tr>,
@@ -383,7 +381,8 @@ async function FindFilter({ b, me, n, page, pop, listParams, sp }: Ctx) {
   const p = b.product;
   const kls = [...new Set(parseSlots(b.slots).map((s) => s.kl))];
   const cat = b.category ?? b.brandRef?.category ?? null;
-  const catName = categoryOf(cat)?.name ?? cat;
+  const catName = categoryNames(cat);
+  const whCats = [...new Set(splitCats(cat).flatMap((x) => categoryOf(x)?.dwh ?? [x]))]; // tên ngành trong kho, như dwhNames
   const minF = poolMinFollowers(rules, kls);
   const kw = [...new Set((nd.keywords ?? []).filter((k) => k.trim().length >= 3))];
   const klRule = KL_LEVELS.some((lv) => rules.kl[lv]?.followersMin != null);
@@ -431,7 +430,7 @@ async function FindFilter({ b, me, n, page, pop, listParams, sp }: Ctx) {
             <Rule n={src[0]?.ours ?? 0}><b>Danh bạ</b> (Lark Base): mọi KOC có kênh <b>{b.channel}</b></Rule>
             <Rule n={src[0]?.dwh ?? 0}>
               <b>Kho dữ liệu</b> (DWH): KOC <b>{b.channel}</b>
-              {cat ? <> bán hàng ngành <b>{catName}</b> từ <b>{rules.industryGmvMin}%</b> GMV (KOC chưa có số theo ngành vẫn lấy)</> : null}
+              {cat ? <> bán hàng ngành <b>{catName}</b> từ <b>{rules.industryGmvMin}%</b> GMV{splitCats(cat).length > 1 ? ' (cộng các ngành)' : ''} (KOC chưa có số theo ngành vẫn lấy; tên ngành trong kho: {whCats.join(', ')})</> : null}
               {minF ? <>, follower từ <b>{fmtNum(minF)}</b></> : null}; lấy {fmtNum(POOL_CAP)} KOC có GMV 30 ngày cao nhất
               {kw.length ? <>; thêm tối đa {fmtNum(KW_CAP)} KOC có video nhắc từ khoá <b>{kw.slice(0, 4).join(', ')}{kw.length > 4 ? '…' : ''}</b> (bỏ qua điều kiện ngành)</> : null}
             </Rule>
@@ -455,7 +454,7 @@ async function FindFilter({ b, me, n, page, pop, listParams, sp }: Ctx) {
             <li className="text-xs text-ink-3">Một KOC có thể trượt nhiều quy tắc. KOC thiếu số liệu không bị loại. {canKeep ? 'Loại sai: chọn "Giữ lại".' : 'Loại sai: Lead chọn "Giữ lại".'}</li>
           </FlowStep>
           <FlowStep i={4} title="Còn lại, đi tiếp bước 3" n={keep} tone="bg-positive text-surface">
-            <li className="text-[13px]">Xếp theo điểm sơ bộ, cao trước. Bước 3 xem kênh rồi chọn hoặc loại.</li>
+            <li className="text-[13px]">Xếp theo điểm sơ bộ, cao trước; KOC có số liệu dưới nửa số tiêu chí xếp sau. Bước 3 xem kênh rồi chọn hoặc loại.</li>
             {fill.slots.length > 0 && <li className="flex flex-wrap items-center gap-2 text-xs"><span className="text-ink-3">Theo cấp / số cần book:</span><Slots fill={fill} label="đang có" /></li>}
           </FlowStep>
         </ol>
@@ -548,7 +547,7 @@ async function ContentCheck({ b, n, page, pop, listParams, sp }: Ctx) {
             <h2 className="text-[13px] font-semibold text-accent">Bước 3. Kiểm tra nội dung</h2>
             <p className="mt-1 text-[13px]">
               Đã chọn <b>{fmtNum(done)}</b>{need ? <> / cần <b>{need}</b></> : null} KOC
-              {!need && <span className="text-ink-3"> · đợt chưa ghi cần bao nhiêu KOC (<Link href={`/matching/${b.id}?step=3&edit=1`} className="link">Sửa yêu cầu</Link>)</span>}
+              {!need && <span className="text-ink-3"> · đợt chưa ghi cần bao nhiêu KOC (<Link href={`/matching/${b.id}?step=1`} className="link">Sửa yêu cầu</Link>)</span>}
             </p>
             {need > 0 && <div className="mt-1"><Slots fill={fill} label="đã chọn" /></div>}
           </div>
@@ -623,8 +622,8 @@ async function ContentCheck({ b, n, page, pop, listParams, sp }: Ctx) {
                           {st === 'SHORTLIST' && <><StageChip stage={st} /><button formAction={unshortlist} name="one" value={c.id} className="link text-xs">Bỏ chọn</button></>}
                           {(st === 'CONFIRMED' || st === 'APPROVED') && <StageChip stage={st} />}
                           {st === 'REJECTED' && <button formAction={restoreCandidate} name="one" value={c.id} className={sm}>Khôi phục</button>}
-                          <Link href={pop(c.id, 'detail')} scroll={false} className="link text-xs">Xem chi tiết</Link>
                         </Act>
+                        <div className="mt-1 text-right"><Link href={pop(c.id, 'detail')} scroll={false} className="link text-xs">Xem chi tiết</Link></div>
                       </td>
                     </tr>
                   );
@@ -718,7 +717,7 @@ async function Quote({ b, n, page, pop, listParams, sp }: Ctx) {
                         {edit && <input type="hidden" name="row" value={c.id} />}
                         <KocCell href={pop(c.id, 'detail')} handle={c.handle} platform={c.platform} d={d} kocId={c.kocId} />
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs"><StageChip stage={st} />
-                          {on && (k ? <span className="text-ink-2">{phone ? `Zalo ${phone}` : k.email ?? <span className="text-ink-3">Chưa có liên hệ</span>}{k.pic?.name ? <span className="text-ink-3"> · {k.pic.name}</span> : null} · <Link href={`/contacts/${c.kocId}`} target="_blank" className="link">Hồ sơ ↗</Link></span> : <span className="text-ink-3">Ngoài Danh bạ: liên hệ qua kênh</span>)}
+                          {on && (k ? <span className="text-ink-2">{phone ? `Zalo ${phone}` : k.email ?? <span className="text-ink-3">Chưa có liên hệ</span>}{k.pic?.name ? <span className="text-ink-3"> · {k.pic.name}</span> : null} · <Link href={`/contacts/${c.kocId}`} target="_blank" className="link whitespace-nowrap">Hồ sơ ↗</Link></span> : <span className="text-ink-3">Ngoài Danh bạ: liên hệ qua kênh</span>)}
                         </div>
                       </td>
                       <td className="text-right text-xs whitespace-nowrap tabular-nums">{d.priceSource && d.priceSource !== 'Giá KOC báo' ? <>{fmtVnd(d.price)}<div className="text-ink-3">{d.priceSource}</div></> : <span className="text-ink-3">—</span>}</td>

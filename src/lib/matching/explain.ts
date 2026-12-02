@@ -24,7 +24,7 @@ export const bandRows = (id: keyof typeof BANDS) => BANDS[id].map(([up, score], 
 export const DWH = 'DWH của Tech';
 /** Tiêu chí máy tính: lấy số từ đâu, cột gốc, luật khi không chỉ là bậc điểm. */
 export const SRC: Record<string, { from: string; field?: string; rule?: string }> = {
-  A1: { from: `Chân dung follower (${DWH}) so với TA của sản phẩm`, field: 'follower_gender_female, age_*_follower_rate, follower_state_location', rule: 'Trung bình % khớp giới tính, độ tuổi, khu vực' },
+  A1: { from: `Chân dung follower (${DWH}) so với TA của đợt (bước 1; trống thì TA của sản phẩm)`, field: 'follower_gender_female, age_*_follower_rate, follower_state_location', rule: "Trung bình % khớp giới tính, độ tuổi (nhóm tuổi giao một phần thì tính theo phần giao), khu vực" },
   A2: { from: `% GMV theo ngành (${DWH}); Tệp kênh trong Danh bạ`, field: 'creator_channel_categories.gmv_rate', rule: 'Tệp kênh ưu tiên: khớp 5, không khớp 1; có cả hai thì lấy trung bình' },
   A3: { from: 'Booker chấm. AI gợi ý từ tiêu đề video nổi bật, chỉ để tham khảo' },
   B1: { from: `View trung bình ÷ follower (${DWH})`, field: 'avg_video_play_count, follower_count' },

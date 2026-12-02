@@ -5,7 +5,7 @@ import { fmtDate, fmtNum } from '@/lib/format';
 import { requireUser } from '@/lib/auth/session';
 import { aiOn } from '@/lib/matching/ai';
 import { OBJECTIVE_LABEL, STAGES, STAGE_TONE, STEPS, type Stage } from '@/lib/matching/spec';
-import { AiBriefBox, BriefForm } from './BriefForm';
+import { AiBriefBox, NewBriefForm } from './BriefForm';
 import { currentStep } from './parts';
 
 // Creator matching: mỗi đợt booking một bản ghi, đi qua 10 bước (spec.ts STEPS).
@@ -31,7 +31,7 @@ export default async function MatchingPage({ searchParams }: { searchParams: Pro
         <div>
           <h1 className="text-xl font-semibold">Creator matching</h1>
           <p className="mt-1 max-w-3xl text-[13px] text-ink-2">
-            Tìm KOC cho một đợt booking qua 7 bước: nhập yêu cầu → tìm & lọc KOC → kiểm tra nội dung → hỏi giá → chấm điểm → Lead B2C duyệt, đẩy sang Listing → ghi kết quả sau air.
+            Tìm KOC cho một đợt booking qua {STEPS.length} bước: {STEPS.map((s) => s.title.toLowerCase()).join(' → ')}.
           </p>
         </div>
         <Link href="?new=1" className="btn btn-primary">+ Tạo đợt mới</Link>
@@ -61,7 +61,7 @@ export default async function MatchingPage({ searchParams }: { searchParams: Pro
                       {!Object.keys(n).length && <span className="text-xs text-ink-3">Chưa tìm KOC</span>}
                     </div>
                   </td>
-                  <td>{b.createdBy.name ?? '—'}</td>
+                  <td className="whitespace-nowrap">{b.createdBy.name ?? '—'}</td>
                   <td className="whitespace-nowrap">{fmtDate(b.updatedAt)}</td>
                 </tr>
               );
@@ -72,10 +72,10 @@ export default async function MatchingPage({ searchParams }: { searchParams: Pro
       </div>
 
       {sp.new && (
-        <Dialog title="Tạo đợt mới" closeHref="/matching" wide>
+        <Dialog title="Tạo đợt mới" closeHref="/matching" wide={ai}>
           {ai && <div className="mb-4"><AiBriefBox /></div>}
-          <p className="mb-3 text-xs text-ink-3">{ai ? 'Hoặc tự điền:' : 'Điền yêu cầu của đợt.'} Thông tin cố định của brand (ngành, đối thủ, ngưỡng follower…) khai một lần ở Danh mục.</p>
-          <BriefForm brands={brands} products={[]} cancel="/matching" />
+          <p className="mb-3 text-xs text-ink-3">{ai ? 'Hoặc tự điền vài ô cơ bản:' : 'Điền vài ô cơ bản, phần còn lại điền ở bước 1.'}</p>
+          <NewBriefForm brands={brands} cancel={<Link href="/matching" className="btn">Hủy</Link>} />
         </Dialog>
       )}
     </>

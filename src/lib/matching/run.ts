@@ -3,7 +3,7 @@
 import { Prisma } from '@prisma/client';
 import { db } from '../db';
 import { buildContext, loadBrief, loadSubjects, type BriefFull } from './data';
-import { evaluate, likeness, type Evaluation, type Finding, type Subject } from './engine';
+import { enoughData, evaluate, likeness, type Evaluation, type Finding, type Subject } from './engine';
 import { CONTENT_CHECKS, parseNeeds, type Declare, type Manual, type Stage } from './spec';
 
 /**
@@ -29,8 +29,11 @@ const keepLike = (data: unknown) => ((data ?? {}) as { like?: { v: number; seed:
 
 /** Mã loại tự động (bước 3) + nhóm 0 Bắt buộc không đạt. */
 const autoKo = (e: Evaluation): Finding[] => [...e.ko, ...(e.score.mustFail.length ? [{ code: 'G0', detail: e.score.mustFail.join('; ') }] : [])];
-/** Cột total dùng để xếp hạng: null khi trượt tiêu chí bắt buộc (xếp cuối). Chưa đủ mục thì là điểm tạm trên phần đã có (không tạm tính mục thiếu). */
-const rankTotal = (e: Evaluation) => (e.score.mustFail.length ? null : e.score.total);
+/**
+ * Cột total dùng để xếp hạng: null khi trượt tiêu chí bắt buộc hoặc chưa đủ số liệu (xếp sau, giữa nhóm đó vẫn theo điểm tạm).
+ * Chưa đủ mục thì là điểm tạm trên phần đã có (không tạm tính mục thiếu).
+ */
+const rankTotal = (e: Evaluation) => (e.score.mustFail.length || !enoughData(e.score) ? null : e.score.total);
 
 export async function runMatching(briefId: string): Promise<string> {
   const t0 = Date.now();

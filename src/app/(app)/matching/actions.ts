@@ -1,5 +1,5 @@
 'use server';
-// Thao tác của Creator matching theo 7 bước. Mỗi thao tác trên một ứng viên chấm lại ứng viên đó (run.ts rescore)
+// Thao tác của Creator matching theo 6 bước (spec.ts STEPS). Mỗi thao tác trên một ứng viên chấm lại ứng viên đó (run.ts rescore)
 // rồi chuyển giai đoạn theo quy tắc của doc: trượt mã loại → Đã loại (ghi mã K vào lịch sử KOC).
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
@@ -103,7 +103,7 @@ export async function saveBrief(_: string | null, fd: FormData): Promise<string 
     await audit(me.id, 'Brand', brandRef.id, 'Khai ngành hàng từ form đợt', { category });
   }
   revalidatePath('/matching');
-  redirect(back(b.id, 1));
+  redirect(back(b.id, 1, `&msg=${encodeURIComponent(id ? `Đã lưu yêu cầu.${b.ranAt ? ' Bấm "Tìm lại KOC" để danh sách theo yêu cầu mới.' : ' Bấm "Tìm KOC" để bắt đầu.'}` : 'Đã tạo đợt. Kiểm tra yêu cầu rồi bấm "Tìm KOC".')}`));
 }
 
 export async function deleteBrief(fd: FormData) {
@@ -185,7 +185,7 @@ export async function aiFillBrief(_: string | null, fd: FormData): Promise<strin
   await audit(me.id, 'MatchBrief', b.id, 'AI đọc brief', up ? { file: up.name, size: up.size } : undefined);
   revalidatePath('/matching');
   const miss = [!b.brandId && 'brand', !b.productId && 'sản phẩm', !b.airMonth && 'tháng air'].filter(Boolean);
-  redirect(back(b.id, 1, `&edit=1&msg=${encodeURIComponent(`AI đã điền yêu cầu từ brief. Kiểm tra lại rồi bấm Lưu${miss.length ? `; còn thiếu: ${miss.join(', ')}` : ''}.`)}`));
+  redirect(back(b.id, 1, `&msg=${encodeURIComponent(`AI đã điền yêu cầu từ brief. Kiểm tra lại rồi bấm Lưu${miss.length ? `; còn thiếu: ${miss.join(', ')}` : ''}.`)}`));
 }
 
 /** AI gợi ý "Tone khớp brand" (1–5, kèm lý do) cho top N KOC chưa được AI chấm. Chỉ là gợi ý: B2C vẫn phải tự chấm ở bước 5. */

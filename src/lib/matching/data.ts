@@ -7,6 +7,7 @@ import { brandKey } from '../booking/listing';
 import { profileInsights, USD_VND } from '../koc/kocInsights';
 import type { Benchmark, Context, History, MetricField, Metrics, MetricSrc, PastBooking, Share, Subject, Video } from './engine';
 import { CHANNEL_PLATFORMS, CHANNELS, KL_LEVELS, parseNeeds, parseRules, parseSlots, SELL_MIN, type Channel, type Slot, type BrandRules, type KocMetrics, type MetricKey, type Outcome } from './spec';
+import { dwhNames } from './categories';
 
 // ponytail: pool từ kho giới hạn theo GMV / follower sau khi lọc ngành và follower tối thiểu; nâng khi kho đủ sạch và cần rộng hơn.
 export const POOL_CAP = 3000;
@@ -67,11 +68,11 @@ export async function buildContext(b: BriefFull): Promise<Context> {
     // ngành chọn ở đợt, không có thì ngành của brand
     category: b.category ?? brand?.category ?? null, competitors: uniq([...(brand?.competitors ?? []), ...(nd.competitors ?? [])]), bannedClaims: brand?.bannedClaims ?? [],
     groupKeys: new Set(peers.map((x) => brandKey(x.name))), rules,
-    // Sản phẩm ở Danh mục là chính; yêu cầu của đợt (AI đọc brief hoặc Booker nhập) bổ sung chỗ còn trống.
+    // TA: ô của đợt (bước 1, Booker nhập hoặc AI đọc brief) là chính, trống thì lấy sản phẩm ở Danh mục. Từ cấm, trường hợp loại: cộng cả hai.
     product: p || nd.targetGender || nd.ageMin || nd.ageMax || nd.regions?.length || nd.bannedWords?.length || nd.exclusions?.length ? {
-      price: p?.price ?? b.dealPrice ?? null, targetGender: p?.targetGender ?? (nd.targetGender === 'Nữ' || nd.targetGender === 'Nam' ? nd.targetGender : null),
-      ageMin: p?.ageMin ?? nd.ageMin ?? null, ageMax: p?.ageMax ?? nd.ageMax ?? null, femaleMin: p?.femaleMin ?? null, age18_34Min: p?.age18_34Min ?? null,
-      regions: p?.regions.length ? p.regions : nd.regions ?? [], regionMin: p?.regionMin ?? null, channelTypes: p?.channelTypes ?? [],
+      price: p?.price ?? b.dealPrice ?? null, targetGender: (nd.targetGender === 'Nữ' || nd.targetGender === 'Nam' ? nd.targetGender : null) ?? p?.targetGender ?? null,
+      ageMin: nd.ageMin ?? p?.ageMin ?? null, ageMax: nd.ageMax ?? p?.ageMax ?? null, femaleMin: p?.femaleMin ?? null, age18_34Min: p?.age18_34Min ?? null,
+      regions: nd.regions?.length ? nd.regions : p?.regions ?? [], regionMin: p?.regionMin ?? null, channelTypes: p?.channelTypes ?? [],
       exclusions: uniq([...(p?.exclusions ?? []), ...(nd.exclusions ?? [])]), bannedWords: uniq([...(p?.bannedWords ?? []), ...(nd.bannedWords ?? [])]),
     } : null,
     dealPrice: b.dealPrice, airAt: airDateOf(b.airMonth, b.airWeek), airMonth: b.airMonth, benchmarks,
@@ -236,14 +237,14 @@ export async function loadSubjects(ctx: Context, handles?: string[]): Promise<Su
   if (handles) wh = await db.warehouseCreator.findMany({ where: { platform: { in: platforms }, handle: { in: handles } } });
   else {
     const minF = poolMinFollowers(ctx.rules, ctx.neededKls);
-    const cat = ctx.category ? `%${ctx.category.toLowerCase()}%` : null;
+    const cats = dwhNames(ctx.category); // tên ngành trong kho (TikTok + Shopee) của các ngành đợt chọn
     // Creator có video / sản phẩm gắn khớp từ khoá của đợt: thêm vào dù không đúng ngành (tối đa KW_CAP người, GMV cao trước).
     const kwPatterns = ctx.keywords.map((k) => `%${k}%`);
     const [pool, known, byKeyword] = await Promise.all([
       db.$queryRaw<WarehouseCreator[]>`
         select * from "WarehouseCreator" w where w.platform = any(${platforms}) and coalesce(w.followers, 0) >= ${minF}
-          and (${cat}::text is null or w.categories is null or exists (
-            select 1 from jsonb_array_elements(w.categories) e where lower(e->>'name') like ${cat} and (e->>'share')::float * 100 >= ${ctx.rules.industryGmvMin}))
+          and (cardinality(${cats}::text[]) = 0 or w.categories is null or (
+            select sum((e->>'share')::float) from jsonb_array_elements(w.categories) e where lower(e->>'name') = any(${cats}::text[])) * 100 >= ${ctx.rules.industryGmvMin})
         order by w.gmv desc nulls last, w.followers desc nulls last limit ${POOL_CAP}`,
       dirHandles.length ? db.warehouseCreator.findMany({ where: { platform: { in: platforms }, handle: { in: dirHandles } } }) : [],
       kwPatterns.length ? db.$queryRaw<WarehouseCreator[]>`

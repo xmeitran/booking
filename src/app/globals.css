@@ -42,7 +42,7 @@ body {
 
 @layer components {
   .btn {
-    @apply inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-line-strong bg-surface px-3.5 text-sm font-medium text-ink hover:bg-canvas disabled:cursor-wait disabled:opacity-50;
+    @apply inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-surface px-3.5 text-sm font-medium text-ink hover:bg-canvas disabled:cursor-wait disabled:opacity-50;
   }
   .btn-primary {
     @apply border-primary bg-primary text-white hover:bg-primary-hover;

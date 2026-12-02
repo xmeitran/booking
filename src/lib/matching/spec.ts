@@ -7,11 +7,11 @@
 // title: tên bước; todo: việc cần làm (ô "Việc cần làm" đầu bước).
 export const STEPS = [
   { n: 1, title: 'Nhập yêu cầu', hint: 'Brand, sản phẩm, số KOC, thời gian air, yêu cầu nội dung', todo: 'Kiểm tra yêu cầu đợt (hoặc dùng AI đọc brief), sau đó chọn "Tìm KOC".' },
-  { n: 2, title: 'Tìm & Lọc KOC', hint: 'Tập KOC tìm được và lọc theo dữ liệu', todo: 'Xem kết quả tìm và lý do loại; dùng bộ lọc để thu hẹp tập KOC. Chọn KOC ở bước 3.' },
-  { n: 3, title: 'Kiểm tra nội dung', hint: 'Xem kênh, chọn hoặc loại', todo: 'Xem kênh và video của KOC đề xuất. KOC phù hợp: "Chọn". Không phù hợp: "Loại".' },
-  { n: 4, title: 'Hỏi giá KOC', hint: 'Liên hệ, ghi giá và cam kết', todo: 'Liên hệ KOC đã chọn, nhập giá và cam kết ngay trên bảng rồi bấm "Lưu giá".' },
-  { n: 5, title: 'Chấm điểm & chọn', hint: 'Bổ sung dữ liệu, Booker chấm, đẩy sang Listing', todo: 'Bổ sung dữ liệu, chấm các tiêu chí Booker. Tick KOC đủ tiêu chí rồi đẩy sang Listing.' },
-  { n: 6, title: 'Sau khi air', hint: 'Ghi kết quả hợp tác', todo: 'Xem kết quả so với mục tiêu, ghi kết quả từng KOC: KPI, tiến độ và quyết định cho lần sau.' },
+  { n: 2, title: 'Tìm & Lọc KOC', unit: 'đi tiếp', hint: 'Tập KOC tìm được và lọc theo dữ liệu', todo: 'Xem kết quả tìm và lý do loại; dùng bộ lọc để thu hẹp tập KOC. Chọn KOC ở bước 3.' },
+  { n: 3, title: 'Kiểm tra nội dung', unit: 'đã chọn', hint: 'Xem kênh, chọn hoặc loại', todo: 'Xem kênh và video của KOC đề xuất. KOC phù hợp: "Chọn". Không phù hợp: "Loại".' },
+  { n: 4, title: 'Hỏi giá KOC', unit: 'đã báo giá', hint: 'Liên hệ, ghi giá và cam kết', todo: 'Liên hệ KOC đã chọn, nhập giá và cam kết ngay trên bảng rồi bấm "Lưu giá".' },
+  { n: 5, title: 'Chấm điểm & chọn', unit: 'đã đẩy Listing', hint: 'Bổ sung dữ liệu, Booker chấm, đẩy sang Listing', todo: 'Bổ sung dữ liệu, chấm các tiêu chí Booker. Tick KOC đủ tiêu chí rồi đẩy sang Listing.' },
+  { n: 6, title: 'Sau khi air', unit: 'theo dõi', hint: 'Ghi kết quả hợp tác', todo: 'Xem kết quả so với mục tiêu, ghi kết quả từng KOC: KPI, tiến độ và quyết định cho lần sau.' },
 ] as const;
 
 /**
@@ -176,6 +176,8 @@ export const TIERS = [
  * Không tạm tính (quyết định 30/11/2026): tiêu chí chưa có số liệu hoặc Booker chưa chấm thì "còn thiếu", không cộng điểm mặc định.
  * Điểm chỉ chính thức khi đủ mọi mục (ScoreResult.complete); Lead chỉ duyệt KOC đủ điểm.
  */
+/** Điểm sơ bộ chỉ hiện và dùng để xếp hạng khi ít nhất chừng này phần tiêu chí máy tính có số liệu; ít hơn thì "Chưa đủ số liệu", xếp sau. */
+export const PARTIAL_MIN_DATA = 0.5;
 export const INCOMPLETE = { label: 'Chưa đủ điểm', action: 'Bổ sung số liệu và chấm các mục còn thiếu ở bước 5', recommend: null, tone: 'bg-sunken text-ink-2' } as const;
 /** Mục Booker bắt buộc tự chấm, điểm AI chỉ là gợi ý: Tone khớp brand. */
 export const REQUIRED_MANUAL = ['A3'];
@@ -293,9 +295,10 @@ export const capOf = (slots: Slot[], kl: string | null) => { const s = slots.fin
 
 /** Mục tiêu sau air của đợt (ngoài mục tiêu GMV), theo chỉ số Key metrics trên Seller Center. Đo bằng số TikTok 30 ngày sau air. */
 export const KPI = [
-  { key: 'items', label: 'Sản phẩm bán (Items sold)' }, { key: 'skuOrders', label: 'Đơn SKU (SKU orders)' }, { key: 'orders', label: 'Đơn hàng (Orders)' },
-  { key: 'customers', label: 'Khách hàng (Customers)' }, { key: 'visitors', label: 'Lượt truy cập (Visitors)' },
-  { key: 'impressions', label: 'Hiển thị sản phẩm (Product impressions)' }, { key: 'uniqueImpressions', label: 'Hiển thị duy nhất (Unique product impressions)' },
+  { key: 'items', label: 'Sản phẩm bán (Items sold)', short: 'Sản phẩm bán' }, { key: 'skuOrders', label: 'Đơn SKU (SKU orders)', short: 'Đơn SKU' },
+  { key: 'orders', label: 'Đơn hàng (Orders)', short: 'Đơn hàng' }, { key: 'customers', label: 'Khách hàng (Customers)', short: 'Khách hàng' },
+  { key: 'visitors', label: 'Lượt truy cập (Visitors)', short: 'Lượt truy cập' }, { key: 'impressions', label: 'Hiển thị sản phẩm (Product impressions)', short: 'Lượt hiển thị SP' },
+  { key: 'uniqueImpressions', label: 'Hiển thị duy nhất (Unique product impressions)', short: 'Hiển thị duy nhất' },
 ] as const;
 export type KpiKey = (typeof KPI)[number]['key'];
 export const parseKpi = (raw: unknown): Partial<Record<KpiKey, number>> =>

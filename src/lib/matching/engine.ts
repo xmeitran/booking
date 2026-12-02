@@ -3,8 +3,9 @@
 // chỉ loại khi số liệu có và rõ ràng dưới ngưỡng.
 import { CANCELLED } from '../booking/jobs';
 import { brandKey } from '../booking/listing';
+import { categoryNames, dwhNames } from './categories';
 import {
-  band, BANDS, criteriaFor, INCOMPLETE, REQUIRED_MANUAL, GROUP0, GROUPS, KL_LEVELS, tierOf, WEIGHTS, COMMON_BANNED,
+  band, BANDS, criteriaFor, INCOMPLETE, PARTIAL_MIN_DATA, REQUIRED_MANUAL, GROUP0, GROUPS, KL_LEVELS, tierOf, WEIGHTS, COMMON_BANNED,
   type Bands, type BrandRules, type Channel, type Criterion, type Declare, type Group, type Manual,
 } from './spec';
 
@@ -59,7 +60,8 @@ export type Context = {
   include: Set<string>; exclude: Set<string>; neededKls: string[]; now: Date;
   keywords: string[]; // từ khoá của đợt (chữ thường): tìm thêm creator có video / sản phẩm khớp
 };
-export type Finding = { code: string; detail: string };
+/** unknown: chưa kiểm được vì thiếu số liệu (không phải đã trượt). */
+export type Finding = { code: string; detail: string; unknown?: true };
 
 const DAY = 86_400_000;
 const pct = (x: number, d = 0) => `${(x * 100).toFixed(d).replace('.', ',')}%`;
@@ -78,18 +80,22 @@ export const regionShare = (locs: Share[] | null, regions: string[]) =>
  * không khớp tên nào thì share = null (chưa rõ), max = phần còn lại chưa liệt kê (tỷ trọng ngành tối đa có thể có).
  */
 export function categoryShare(cats: Share[] | null, category: string | null): { share: number | null; max: number | null } {
-  if (!cats || !category) return { share: null, max: null };
-  const hit = cats.filter((c) => nameMatch(c.name, category)).reduce((s, c) => s + c.share, 0);
-  if (cats.some((c) => nameMatch(c.name, category))) return { share: hit, max: hit };
+  const names = dwhNames(category);
+  if (!cats || !names.length) return { share: null, max: null };
+  const on = cats.filter((c) => names.some((n) => nameMatch(c.name, n)));
+  if (on.length) { const hit = on.reduce((s, c) => s + c.share, 0); return { share: hit, max: hit }; }
   const rest = Math.max(0, 1 - cats.reduce((s, c) => s + c.share, 0));
   return { share: rest < 0.02 ? 0 : null, max: rest };
 }
-const AGE_BUCKETS: [string, number, number][] = [['18-24', 18, 24], ['25-34', 25, 34], ['35-44', 35, 44], ['45-54', 45, 54], ['55+', 55, 200]];
-/** Tỷ lệ follower trong khoảng tuổi (cộng các nhóm tuổi giao với khoảng). */
+const AGE_BUCKETS: [string, number, number][] = [['18-24', 18, 24], ['25-34', 25, 34], ['35-44', 35, 44], ['45-54', 45, 54], ['55+', 55, 64]];
+/**
+ * Tỷ lệ follower trong khoảng tuổi: nhóm tuổi nằm một phần trong khoảng thì chỉ tính phần giao (coi tuổi rải đều trong nhóm).
+ * VD khoảng 22–35: 3/7 nhóm 18–24 + cả 25–34 + 1/10 nhóm 35–44 (trước đây cộng nguyên cả 3 nhóm).
+ */
 export function ageShare(ages: Record<string, number> | null, min: number, max: number) {
   if (!ages) return null;
   const hit = AGE_BUCKETS.filter(([k, lo, hi]) => ages[k] != null && hi >= min && lo <= max);
-  return hit.length ? hit.reduce((s, [k]) => s + ages[k], 0) : null;
+  return hit.length ? hit.reduce((s, [k, lo, hi]) => s + (ages[k] * (Math.min(hi, max) - Math.max(lo, min) + 1)) / (hi - lo + 1), 0) : null;
 }
 
 /** KL theo follower khi Danh bạ chưa có: KL cao nhất mà follower đạt ngưỡng follower tối thiểu brand đặt. */
@@ -139,7 +145,7 @@ function conduct(h: History, now: Date) {
 export function outOfPool(s: Subject, ctx: Context, kl: string | null): string | null {
   if (ctx.include.has(s.handle)) return null;
   const { max } = categoryShare(s.metrics?.categories ?? null, ctx.category);
-  if (!s.kwHits?.length && max != null && max * 100 < ctx.rules.industryGmvMin) return `Hàng ngành ${ctx.category} chỉ chiếm tối đa ${pct(max)} GMV của kênh (cần từ ${ctx.rules.industryGmvMin}%)`;
+  if (!s.kwHits?.length && max != null && max * 100 < ctx.rules.industryGmvMin) return `Hàng ngành ${categoryNames(ctx.category)} chỉ chiếm tối đa ${pct(max)} GMV của kênh (cần từ ${ctx.rules.industryGmvMin}%)`;
   if (ctx.neededKls.length && kl && !ctx.neededKls.includes(kl)) return `Cấp ${kl} không nằm trong số KOC cần book`;
   return null;
 }
@@ -192,7 +198,7 @@ export function dataKnockouts(s: Subject, ctx: Context, kl: string | null, d: De
     for (const [k, label, v, ok, fmt] of tests) {
       const t = r[k] as number | undefined;
       if (t == null) continue;
-      if (v == null) flags.push({ code: 'K9', detail: `${label}: chưa có số liệu để so ngưỡng ${kl}` });
+      if (v == null) flags.push({ code: 'K9', detail: `${label}: chưa có số liệu để so ngưỡng ${kl}`, unknown: true });
       else if (!ok(v, t)) (must.has(k) ? ko : flags).push({ code: 'K9', detail: `${label} ${fmt(v)} ${k.endsWith('Max') ? '>' : '<'} ngưỡng ${kl} ${fmt(t)}${must.has(k) ? '' : ' (chỉ cảnh báo)'}` });
     }
   }
@@ -207,14 +213,16 @@ export function dataKnockouts(s: Subject, ctx: Context, kl: string | null, d: De
     ];
     for (const [min, v, label] of tests) {
       if (min == null) continue;
-      if (v == null) flags.push({ code: 'K10', detail: `${label}: chưa có số liệu` });
+      if (v == null) flags.push({ code: 'K10', detail: `${label}: chưa có số liệu`, unknown: true });
       else if (v * 100 < min) ko.push({ code: 'K10', detail: `${label} ${pct(v)} < ${min}%` });
     }
   }
   // K13: chỉ khi mục tiêu Convert trên kênh có giỏ. Quyền gắn giỏ suy từ việc có video gắn giỏ / có bán trong 30 ngày.
   if (ctx.objective === 'Convert' && (ctx.channel === 'TikTok' || ctx.channel === 'Shopee')) {
     const signals = [m?.ecVideos, m?.unitsSold, m?.gmv, m?.products].filter((x): x is number => x != null);
-    if (!signals.length) flags.push({ code: 'K13', detail: 'Chưa có số liệu video gắn giỏ / lượt bán' });
+    // Kho chưa có số nhưng video làm với UpBase đã ra đơn thì coi như bán hàng được.
+    const soldWithUs = s.history.bookings.some((b) => b.airDate && (b.gmv30 ?? 0) > 0);
+    if (!signals.length && !soldWithUs) flags.push({ code: 'K13', detail: 'Kho chưa có số video gắn giỏ / lượt bán', unknown: true });
     else if (signals.every((x) => x === 0)) ko.push({ code: 'K13', detail: 'Không có video gắn giỏ, lượt bán, GMV trong 30 ngày (suy ra chưa có quyền gắn giỏ)' });
   }
   // K15: tác phong (nội bộ, không xuất cho brand).
@@ -296,7 +304,7 @@ function autoScoreRaw(id: string, s: Subject, ctx: Context, kl: string | null, d
       const typed = p?.channelTypes.length && s.niche ? (p.channelTypes.some((t) => nameMatch(t, s.niche!)) ? 5 : 1) : null;
       const scores = [share == null ? null : band(share, BANDS.A2), typed].filter((x): x is number => x != null);
       if (!scores.length) return [null, ctx.category ? 'Chưa có tỷ trọng GMV theo ngành' : 'Brand chưa khai ngành hàng'];
-      const v = [share != null && `GMV ${ctx.category} ${pct(share)}`, typed != null && `tệp kênh ${s.niche}${typed === 5 ? ' khớp' : ' không khớp'} SKU`].filter(Boolean).join('; ');
+      const v = [share != null && `GMV ${categoryNames(ctx.category)} ${pct(share)}`, typed != null && `tệp kênh ${s.niche}${typed === 5 ? ' khớp' : ' không khớp'} SKU`].filter(Boolean).join('; ');
       return [Math.round(avg(scores)!), v];
     }
     case 'B1': return m?.medianViews != null && m.followers ? [band(m.medianViews / m.followers, BANDS.B1), `${pct(m.medianViews / m.followers, 1)} (${vn.format(m.medianViews)} view / ${vn.format(m.followers)} follower)`] : [null, null];
@@ -378,6 +386,13 @@ function part(c: Criterion, s: Subject, ctx: Context, kl: string | null, d: Decl
     id: c.id, label: c.label, score: null, value: gap ? value ?? 'Thiếu số liệu' : ai ?? 'Chưa chấm', auto: c.auto, gap, missing: true,
     required: REQUIRED_MANUAL.includes(c.id) || undefined,
   };
+}
+
+/** Đủ số liệu để tin điểm sơ bộ: đủ mọi mục, hoặc ít nhất PARTIAL_MIN_DATA số tiêu chí máy tính đã có điểm. */
+export function enoughData(s: Pick<ScoreResult, 'groups' | 'complete'>) {
+  if (s.complete) return true;
+  const auto = s.groups.flatMap((g) => g.parts).filter((p) => p.auto && !p.na && !p.must);
+  return !auto.length || auto.filter((p) => p.score != null).length >= auto.length * PARTIAL_MIN_DATA;
 }
 
 export function scoreSubject(s: Subject, ctx: Context, kl: string | null, d: Declare, manual: Manual): ScoreResult {

@@ -35,6 +35,9 @@ test('bậc điểm: mốc doc 1/3/5, khoảng giữa 2/4', () => {
 
 test('tỷ lệ theo tuổi / tỉnh không phân biệt dấu', () => {
   assert.equal(ageShare(metrics().ages, 18, 34), 0.75);
+  // 22–35: 3/7 của 18–24 (0,4) + 25–34 (0,35) + 1/10 của 35–44 (0,15)
+  assert.equal(ageShare(metrics().ages, 22, 35)!.toFixed(4), (0.4 * 3 / 7 + 0.35 + 0.015).toFixed(4));
+  assert.equal(ageShare(metrics().ages, 18, 200)!.toFixed(4), '1.0000');
   assert.equal(regionShare(metrics().locations, ['Hồ Chí Minh']), 0.3);
   assert.equal(regionShare(null, ['Hà Nội']), null);
   // Kho ghi tỉnh không dấu, viết liền: "HANOI", "HO CHI MINH CITY"; "Hà Nam" không được khớp "Hà Nội".

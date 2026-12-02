@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { Avatar } from '@/components/ui';
 import { fmtPct, fmtShort } from '@/lib/format';
-import type { Finding, Metrics, ScoreResult } from '@/lib/matching/engine';
+import { enoughData, type Finding, type Metrics, type ScoreResult } from '@/lib/matching/engine';
 import type { Group } from '@/lib/matching/spec';
 import { GROUP_LABEL, KO, koLabel, STAGES, STAGE_TONE, STEPS, type Manual, type Stage } from '@/lib/matching/spec';
 
@@ -33,7 +33,7 @@ export function Stepper({ briefId, step, counts }: { briefId: string; step: numb
                 <span className={`grid size-5 shrink-0 place-items-center rounded-full text-[11px] font-semibold ${on ? 'bg-accent text-surface' : 'bg-sunken text-ink-2'}`}>{s.n}</span>
                 <span>
                   <span className="block font-semibold">{s.title}</span>
-                  <span className="block text-ink-3">{counts[s.n] != null ? `${counts[s.n]!.toLocaleString('vi-VN')} KOC` : ' '}</span>
+                  <span className="block text-ink-3">{counts[s.n] != null ? `${counts[s.n]!.toLocaleString('vi-VN')} KOC ${'unit' in s ? s.unit : ''}` : ' '}</span>
                 </span>
               </Link>
             </li>
@@ -76,12 +76,23 @@ const n1 = (x: number) => vn1.format(Math.round(x * 10) / 10);
 
 /**
  * Ô "Điểm phù hợp" trong danh sách. Đủ mục: số chính thức (đậm). Chưa đủ: "Sơ bộ" + thanh "đã có x/y mục";
- * điểm sơ bộ tính trên các mục đã có, chỉ để xếp thứ tự. Di chuột xem mục còn thiếu.
+ * điểm sơ bộ tính trên các mục đã có, chỉ để xếp thứ tự. Dưới nửa số tiêu chí máy tính có số liệu thì không hiện số
+ * (2 mục lịch sử với UpBase không đủ để nói KOC hợp hay không). Di chuột xem mục còn thiếu.
  */
 export function Total({ score }: { score: ScoreResult | null }) {
   if (!score || score.total == null) return <span className="text-ink-3">—</span>;
   if (score.complete === false) {
     const miss = score.missing ?? [];
+    if (!enoughData(score)) {
+      const has = score.groups.flatMap((g) => g.parts).filter((p) => p.score != null).map((p) => `${p.label} ${p.score}/5`);
+      return (
+        <span className="inline-block w-24 text-left align-middle" title={`Chưa đủ số liệu để chấm sơ bộ: mới có ${score.filled}/${score.needed} tiêu chí (${has.join(', ') || 'chưa có'}).\nThiếu: ${miss.map((x) => x.label).join(', ')}`}>
+          <span className="block text-2xs text-ink-3">Chưa đủ số liệu</span>
+          <span className="mt-0.5 block h-1 overflow-hidden rounded-full bg-sunken"><span className="block h-full rounded-full bg-ink-3" style={{ width: `${score.needed ? (score.filled / score.needed) * 100 : 0}%` }} /></span>
+          <span className="block text-2xs text-ink-3">{score.filled}/{score.needed} tiêu chí</span>
+        </span>
+      );
+    }
     return (
       <span className="inline-block w-24 text-left align-middle" title={`Điểm sơ bộ ${Math.round(score.total)} · ${score.filled}/${score.needed} tiêu chí có điểm.\nThiếu: ${miss.map((x) => x.label).join(', ')}`}>
         <span className="flex items-baseline gap-1"><span className="text-2xs text-ink-3">Sơ bộ</span><span className="tabular-nums text-ink-2">{Math.round(score.total)}</span></span>
@@ -209,7 +220,7 @@ export function Findings({ list, empty, hideInternal }: { list: Finding[]; empty
   if (!shown.length) return empty ? <span className="text-xs text-ink-3">{empty}</span> : null;
   return (
     <ul className="space-y-0.5 text-xs">
-      {shown.map((f, i) => <li key={i}><span className="font-medium">{koLabel(f.code)}</span>: {f.detail}</li>)}
+      {shown.map((f, i) => <li key={i}>{f.unknown ? <span className="text-ink-3">Chưa kiểm được “{koLabel(f.code)}”: {f.detail}</span> : <><span className="font-medium">{koLabel(f.code)}</span>: {f.detail}</>}</li>)}
     </ul>
   );
 }

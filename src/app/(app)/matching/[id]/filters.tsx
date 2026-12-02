@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
 import { fmtNum } from '@/lib/format';
-import { KL_LEVELS, koLabel, STAGE_ORDER, STAGES } from '@/lib/matching/spec';
+import { KL_LEVELS, koLabel, parseSlots, STAGE_ORDER, STAGES } from '@/lib/matching/spec';
 
 export const FILTER_KEYS = [
   'q', 'stage', 'code', 'src', 'sort', 'fmin', 'fmax', 'vmin', 'ermin', 'gmv', 'ecv', 'ecvmin', 'ctrmin', 'crmin', 'cat', 'female', 'age', 'agemin', 'loc',
@@ -55,7 +55,7 @@ export function filterSql(f: Filters): Prisma.Sql[] {
   if (num(f.female) != null) c.push(Prisma.sql`${m('female')} >= ${num(f.female)! / 100}`);
   if (f.age && AGE[f.age]) c.push(Prisma.sql`jsonb_typeof(data->'metrics'->'ages') = 'object' and ${AGE[f.age][0]} >= ${(num(f.agemin) ?? 50) / 100}`);
   if (f.loc) c.push(Prisma.sql`data->'metrics'->'locations'->0->>'name' = ${f.loc}`);
-  if (f.kl === 'none') c.push(Prisma.sql`(kl is null or kl !~ '^KL[1-7]$')`);
+  if (f.kl === 'none') c.push(Prisma.sql`kl is null`);
   else if (f.kl) c.push(Prisma.sql`kl = ${f.kl}`);
   if (f.niche) c.push(Prisma.sql`data->>'niche' = ${f.niche}`);
   if (f.booked === 'yes') c.push(Prisma.sql`coalesce((data->>'bookings')::int, 0) > 0`);
@@ -132,7 +132,7 @@ async function poolFacts(briefId: string) {
         select 'cat' k, data->'metrics'->'categories'->0->>'name' v, count(*)::int n from "MatchCandidate" where "briefId" = ${briefId} group by 2
         union all select 'loc', data->'metrics'->'locations'->0->>'name', count(*)::int from "MatchCandidate" where "briefId" = ${briefId} group by 2
         union all select 'niche', data->>'niche', count(*)::int from "MatchCandidate" where "briefId" = ${briefId} group by 2
-        union all select 'kl', kl, count(*)::int from "MatchCandidate" where "briefId" = ${briefId} group by 2
+        union all select 'kl', coalesce(kl, 'none'), count(*)::int from "MatchCandidate" where "briefId" = ${briefId} group by 2
         union all select 'code', coalesce("rejectCode", knockouts->0->>'code', case when stage = 'OUT' then 'POOL' end), count(*)::int from "MatchCandidate"
           where "briefId" = ${briefId} and stage in ('KO', 'OUT', 'REJECTED') group by 2
       ) x where v is not null and v <> '' order by n desc`,
@@ -144,7 +144,7 @@ async function poolFacts(briefId: string) {
         count(*) filter (where jsonb_typeof(data->'metrics'->'categories') = 'array')::int cat, count(*) filter (where data->>'price' is not null)::int price,
         count(*) filter (where data->'metrics'->>'ctr' is not null)::int ctr
       from "MatchCandidate" where "briefId" = ${briefId}`,
-    db.matchBrief.findUnique({ where: { id: briefId }, select: { ctrTarget: true, crTarget: true, includeHandles: true } }),
+    db.matchBrief.findUnique({ where: { id: briefId }, select: { ctrTarget: true, crTarget: true, includeHandles: true, slots: true } }),
   ]);
   const by = (k: string): Opt[] => opts.filter((o) => o.k === k).slice(0, 40).map(({ v, n }) => ({ v, n }));
   return { cat: by('cat'), loc: by('loc'), niche: by('niche'), kl: by('kl'), code: by('code'), cov: cov[0], target };
@@ -194,6 +194,12 @@ export async function FilterBar({ briefId, f, step }: { briefId: string; f: Filt
   // Mục tiêu CTR / CR của đợt (0..1) → tham số lọc dạng %.
   const asPct = (x: number | null | undefined) => (x ? String(+(x * 100).toFixed(2)) : null);
   const ctrT = asPct(facts.target?.ctrTarget), crT = asPct(facts.target?.crTarget);
+  // Cấp đợt cần book (bước 1) tách khỏi cấp không cần: KOC cấp không cần đã bị bỏ ở bước 2 nhưng vẫn đếm trong danh sách.
+  const klN = (k: string) => facts.kl.find((o) => o.v === k)?.n ?? 0;
+  const need = new Set(parseSlots(facts.target?.slots).map((s) => s.kl));
+  const odd = facts.kl.map((o) => o.v).filter((v) => v !== 'none' && !(KL_LEVELS as readonly string[]).includes(v)); // VD "TAP UpAffiliate" ghi ở Lark
+  const klNeed = need.size ? KL_LEVELS.filter((k) => need.has(k)) : [...KL_LEVELS.filter((k) => klN(k) > 0), ...odd];
+  const klSkip = need.size ? [...KL_LEVELS.filter((k) => !need.has(k) && klN(k) > 0), ...odd] : [];
   return (
     <div className="mb-3 rounded-lg border border-line bg-canvas">
       <div className="flex flex-wrap items-center gap-2 px-3 py-2">
@@ -278,9 +284,14 @@ export async function FilterBar({ briefId, f, step }: { briefId: string; f: Filt
             <h4 className="mt-2 text-xs font-semibold text-ink-2">Hồ sơ KOC</h4>
             <Field label="Cấp KOC">
               <Chip href={h({ kl: '' })} on={!f.kl}>Mọi cấp</Chip>
-              {KL_LEVELS.map((k) => { const n = facts.kl.find((o) => o.v === k)?.n; return n ? <Chip key={k} href={h({ kl: k })} on={f.kl === k} n={n}>{k}</Chip> : null; })}
-              <Chip href={h({ kl: 'none' })} on={f.kl === 'none'}>Chưa có KL</Chip>
+              {klNeed.map((k) => <Chip key={k} href={h({ kl: k })} on={f.kl === k} n={klN(k)}>{k}</Chip>)}
+              <Chip href={h({ kl: 'none' })} on={f.kl === 'none'} n={klN('none')}>Chưa có KL</Chip>
             </Field>
+            {klSkip.length > 0 && (
+              <Field label="Cấp không cần book" hint="Đợt không cần các cấp này: KOC đã bị bỏ (mục Không khớp yêu cầu), vẫn giữ trong danh sách và xếp cuối">
+                {klSkip.map((k) => <Chip key={k} href={h({ kl: k })} on={f.kl === k} n={klN(k)}>{k}</Chip>)}
+              </Field>
+            )}
             <Field label="Tệp kênh"><Pick f={f} step={step} k="niche" opts={facts.niche} all="Mọi tệp kênh" /></Field>
             <Field label="Nguồn">
               {[['', 'Tất cả'], ['danhba', 'Trong Danh bạ'], ['kho', 'Ngoài Danh bạ']].map(([v, label]) => <Chip key={label} href={h({ src: v })} on={(f.src ?? '') === v}>{label}</Chip>)}
