@@ -228,7 +228,7 @@ async function listPage(b: Brief, sp: Search, page: number, exclude: Stage[] = [
   const [ids, count] = await Promise.all([
     db.$queryRaw<{ id: string }[]>`
       select id from "MatchCandidate" where ${where}
-      order by ${RANK}, ${orderSql(sp.sort)} total desc nulls last, (score->>'total')::float desc nulls last, handle
+      order by ${RANK}, ${orderSql(sp.sort)} total desc nulls last, (case when total is null then (score->>'total')::float end) desc nulls last, handle
       limit ${PER} offset ${(page - 1) * PER}`,
     db.$queryRaw<{ n: number }[]>`select count(*)::int n from "MatchCandidate" where ${where}`,
   ]);
@@ -335,7 +335,8 @@ function Slots({ fill, label }: { fill: Awaited<ReturnType<typeof slotFill>>; la
 const funnel = async (briefId: string) => new Map((await db.$queryRaw<{ k: string; n: number }[]>`
   select k, count(*)::int n from (
     select e->>'code' k from "MatchCandidate" c, jsonb_array_elements(c.knockouts) e where c."briefId" = ${briefId} and c.stage = 'KO'
-    union all select case when flags->0->>'detail' like 'Cấp %' then 'OUT_KL' when flags->0->>'detail' like 'Hàng ngành %' then 'OUT_CAT' else 'OUT_OLD' end
+    union all select case when flags->0->>'detail' like 'Cấp %' then 'OUT_KL' when flags->0->>'detail' like 'Hàng ngành %' then 'OUT_CAT'
+      when flags->0->>'detail' like 'ID kênh %' then 'OUT_BAD' else 'OUT_OLD' end
       from "MatchCandidate" where "briefId" = ${briefId} and stage = 'OUT'
   ) x group by 1`).map((r) => [r.k, r.n]));
 const canKeepFor = (b: Brief, me: Ctx['me']) => can(me, 'match.approve') || parseRules(b.brandRef?.rules).exceptionApprover === me.id;
@@ -370,11 +371,16 @@ async function FindFilter({ b, me, n, page, pop, listParams, sp }: Ctx) {
   if (!b.ranAt) return <><Todo briefId={b.id} step={2} /><NotRun /></>;
   const [{ rows, total }, by, src, fill] = await Promise.all([
     listPage(b, sp, page), funnel(b.id),
-    db.$queryRaw<{ ours: number; dwh: number }[]>`select count(*) filter (where "kocId" is not null)::int ours, count(*) filter (where "kocId" is null)::int dwh from "MatchCandidate" where "briefId" = ${b.id}`,
+    // Chỉ đếm KOC của lần tìm này (bỏ dòng cũ không còn trong kết quả, dòng ID kênh không hợp lệ).
+    db.$queryRaw<{ ours: number; dwh: number }[]>`select count(*) filter (where "kocId" is not null)::int ours, count(*) filter (where "kocId" is null)::int dwh from "MatchCandidate"
+      where "briefId" = ${b.id} and not (stage = 'OUT' and coalesce(flags->0->>'detail', '') similar to '(Không còn|ID kênh)%')`,
     slotFill(b, ['POOL', 'SHORTLIST', 'CONFIRMED', 'APPROVED']),
   ]);
   const canKeep = canKeepFor(b, me);
   const keep = pickedCount(2, n);
+  // Dòng cũ (lần tìm trước, không còn trong kết quả) và dòng ID kênh không hợp lệ: giữ cuối danh sách nhưng không tính là "tìm được".
+  const old = (by.get('OUT_OLD') ?? 0) + (by.get('OUT_BAD') ?? 0);
+  const found = allCount(n) - old, outNow = (n.OUT ?? 0) - old;
   // Quy tắc viết bằng yêu cầu ở bước 1 (giống loadSubjects, outOfPool, dataKnockouts).
   const rules = parseRules(b.brandRef?.rules);
   const nd = parseNeeds(b.needs);
@@ -419,15 +425,15 @@ async function FindFilter({ b, me, n, page, pop, listParams, sp }: Ctx) {
         <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-5 py-2.5 text-[13px] [&::-webkit-details-marker]:hidden">
           <span className="font-semibold">Cách hệ thống tìm và lọc KOC</span>
           <span className="text-ink-2 tabular-nums">
-            Tìm được <b>{fmtNum(allCount(n))}</b> → không khớp <b>{fmtNum(n.OUT ?? 0)}</b> → bị loại <b>{fmtNum((n.KO ?? 0) + (n.REJECTED ?? 0))}</b> → đi tiếp bước 3 <b className="text-positive">{fmtNum(keep)}</b>
+            Tìm được <b>{fmtNum(found)}</b> → không khớp <b>{fmtNum(outNow)}</b> → bị loại <b>{fmtNum((n.KO ?? 0) + (n.REJECTED ?? 0))}</b> → đi tiếp bước 3 <b className="text-positive">{fmtNum(keep)}</b>
           </span>
           <span className="ml-auto text-xs font-medium text-accent"><span className="group-open:hidden">Xem quy tắc lọc ▾</span><span className="hidden group-open:inline">Thu gọn ▴</span></span>
         </summary>
         <div className="border-t border-line px-5 py-3">
         <p className="mb-2 text-xs text-ink-3">Theo yêu cầu ở bước 1 (<Link href={`/matching/${b.id}?step=1`} className="link">xem yêu cầu</Link>), lần tìm {fmtDate(b.ranAt)}.</p>
         <ol>
-          <FlowStep i={1} title="Lấy KOC từ Danh bạ và kho dữ liệu" n={allCount(n)} tone="bg-accent text-surface">
-            <Rule n={src[0]?.ours ?? 0}><b>Danh bạ</b> (Lark Base): mọi KOC có kênh <b>{b.channel}</b></Rule>
+          <FlowStep i={1} title="Lấy KOC từ Danh bạ và kho dữ liệu" n={found} tone="bg-accent text-surface">
+            <Rule n={src[0]?.ours ?? 0}><b>Danh bạ</b> (Lark Base): mọi KOC có kênh <b>{b.channel}</b>{b.channel === 'TikTok' ? ' (bỏ dòng có ID kênh không phải tài khoản TikTok)' : ''}</Rule>
             <Rule n={src[0]?.dwh ?? 0}>
               <b>Kho dữ liệu</b> (DWH): KOC <b>{b.channel}</b>
               {cat ? <> bán hàng ngành <b>{catName}</b> từ <b>{rules.industryGmvMin}%</b> GMV{splitCats(cat).length > 1 ? ' (cộng các ngành)' : ''} (KOC chưa có số theo ngành vẫn lấy; tên ngành trong kho: {whCats.join(', ')})</> : null}
@@ -437,14 +443,13 @@ async function FindFilter({ b, me, n, page, pop, listParams, sp }: Ctx) {
             {b.includeHandles.length > 0 && <Rule>KOC brand chỉ định ({b.includeHandles.length}): luôn lấy và không bị lọc</Rule>}
             {!cat && <Rule><span className="text-warning">Đợt chưa chọn ngành hàng: kho lấy KOC GMV cao nhất mọi ngành. Chọn ngành ở &quot;Sửa yêu cầu&quot; để lọc đúng hơn.</span></Rule>}
           </FlowStep>
-          <FlowStep i={2} title="Bỏ KOC không khớp yêu cầu (vẫn giữ, xếp cuối danh sách)" n={n.OUT ?? 0} tone="bg-sunken text-ink-2">
+          <FlowStep i={2} title="Bỏ KOC không khớp yêu cầu (vẫn giữ, xếp cuối danh sách)" n={outNow} tone="bg-sunken text-ink-2">
             {kls.length
               ? <Rule n={by.get('OUT_KL') ?? 0} href={codeHref('POOL')}>Cấp KOC (khung lương KL) không nằm trong số cần book: <b>{kls.join(', ')}</b></Rule>
               : <Rule><span className="text-ink-3">Đợt chưa ghi cần bao nhiêu KOC mỗi cấp: không lọc theo cấp</span></Rule>}
             {cat
               ? <Rule n={by.get('OUT_CAT') ?? 0} href={codeHref('POOL')}>Hàng ngành <b>{catName}</b> dưới <b>{rules.industryGmvMin}%</b> GMV của kênh (trừ KOC khớp từ khoá)</Rule>
               : <Rule><span className="text-ink-3">Không lọc theo ngành (đợt chưa chọn ngành hàng)</span></Rule>}
-            {(by.get('OUT_OLD') ?? 0) > 0 && <Rule n={by.get('OUT_OLD')} href={codeHref('POOL')}>Có ở lần tìm trước, lần này không còn trong kết quả</Rule>}
             {kls.length > 0 && <li className="text-xs text-ink-3">Cấp KOC lấy từ Danh bạ (theo booking trên Lark). KOC ngoài Danh bạ {klRule ? 'được suy cấp theo follower tối thiểu brand đặt cho từng cấp' : 'chưa có cấp nên không bị bỏ ở mục này'}.</li>}
           </FlowStep>
           <FlowStep i={3} title="Loại theo quy tắc của brand và lịch sử với UpBase" n={(n.KO ?? 0) + (n.REJECTED ?? 0)} tone="bg-critical-soft text-critical">
@@ -458,6 +463,13 @@ async function FindFilter({ b, me, n, page, pop, listParams, sp }: Ctx) {
             {fill.slots.length > 0 && <li className="flex flex-wrap items-center gap-2 text-xs"><span className="text-ink-3">Theo cấp / số cần book:</span><Slots fill={fill} label="đang có" /></li>}
           </FlowStep>
         </ol>
+        {old > 0 && (
+          <p className="mt-2 text-xs text-ink-3">
+            Không tính ở trên, vẫn giữ cuối danh sách:{' '}
+            {[(by.get('OUT_OLD') ?? 0) > 0 && <Link key="o" href={codeHref('POOL')} scroll={false} className="link">{fmtNum(by.get('OUT_OLD')!)} KOC có ở lần tìm trước, lần này không còn trong kết quả</Link>,
+              (by.get('OUT_BAD') ?? 0) > 0 && <span key="b">{fmtNum(by.get('OUT_BAD')!)} dòng Danh bạ có ID kênh không phải tài khoản TikTok (tên chiến dịch / CTV ghi ở Lark, cần sửa ở Danh bạ)</span>].filter(Boolean).reduce<React.ReactNode[]>((a, x, k) => (k ? [...a, '; ', x] : [x]), [])}
+          </p>
+        )}
         </div>
       </details>
       <Panel title={<>Sàng lọc theo số liệu <span className="text-[13px] font-normal text-ink-3">· {fmtNum(total)} KOC khớp bộ lọc</span></>}>

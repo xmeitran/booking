@@ -4,7 +4,7 @@ import { ageShare, evaluate, inferKl, likeness, outOfPool, regionShare, type Con
 import { band, BANDS, DEFAULT_RULES, parseRules } from './spec';
 import { brandKey } from '../booking/listing';
 import { stageAfterRun } from './run';
-import { mergeMetrics } from './data';
+import { mergeMetrics, validHandle } from './data';
 
 const day = (s: string) => new Date(`${s}T00:00:00+07:00`);
 const metrics = (m: Partial<Metrics> = {}): Metrics => ({
@@ -164,4 +164,10 @@ test('độ giống KOC brand chỉ định: cùng ngành, cùng quy mô thì ca
   assert.ok(other.v <= 40, `khác: ${other.v}`);
   assert.equal(twin.seed, 'mau');
   assert.equal(likeness(metrics({ categories: null, followers: null, female: null, er: null }), [seed]), null); // không đủ 2 mặt để so
+});
+
+test('ID kênh TikTok hợp lệ; tên chiến dịch / CTV ghi ở Lark thì không', () => {
+  for (const h of ['bunnytrn_nyu', 'nabitaplam.ugc', '_chou.ahn.ngyn_']) assert.ok(validHandle('TikTok', h), h);
+  for (const h of ['adpia t10', 'ctv hạnh', 'baniphar_official - remix', 'vj mint', '[bemayy2112] mask rau má']) assert.ok(!validHandle('TikTok', h), h);
+  assert.ok(validHandle('Facebook', 'Trang Bùi Official'));
 });

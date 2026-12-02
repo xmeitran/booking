@@ -116,7 +116,7 @@ export async function planSlots(planLineId: string | null): Promise<Slot[]> {
 
 /** Video nổi bật lấy thẳng từ kho khi hiện (ứng viên không lưu video). Khoá `platform|handle`. */
 export async function topVideosOf(list: { platform: string; handle: string }[]) {
-  const rows = list.length ? await db.warehouseCreator.findMany({ where: { handle: { in: list.map((x) => x.handle) } }, select: { platform: true, handle: true, topVideos: true } }) : [];
+  const rows = list.length ? await db.warehouseCreator.findMany({ where: { platform: { in: [...new Set(list.map((x) => x.platform))] }, handle: { in: list.map((x) => x.handle) } }, select: { platform: true, handle: true, topVideos: true } }) : [];
   return new Map(rows.map((w) => [`${w.platform}|${w.handle}`, (Array.isArray(w.topVideos) ? w.topVideos : []) as Video[]]));
 }
 
@@ -184,12 +184,14 @@ export function mergeMetrics(base: Metrics | null, km: unknown): Metrics | null 
 async function loadHistories(handles: string[], kocIds: string[]) {
   const [bookings, jobs, ratings, reviews, outcomes] = await Promise.all([
     handles.length ? db.$queryRaw<(Omit<PastBooking, 'views30' | 'gmv30'> & { h: string; extra: Record<string, unknown> })[]>`
-      select lower(channel) h, code, brand, "airDate", "planAirDate", "planMonth", cost, "slaLate", extra from "Booking" where lower(channel) = any(${handles})` : [],
+      select lower(b.channel) h, code, brand, "airDate", "planAirDate", "planMonth", cost, "slaLate", extra
+      from "Booking" b join (select distinct unnest(${handles}::text[]) x) u on lower(b.channel) = u.x` : [], // join thay "= any(mảng 8 nghìn)": 4,8 s → 0,15 s
     kocIds.length ? db.job.findMany({ where: { kocId: { in: kocIds } }, select: { kocId: true, stage: true, deadline: true, submittedAt: true, createdAt: true, brand: { select: { name: true } } } }) : [],
     kocIds.length ? db.kocRating.findMany({ where: { kocId: { in: kocIds } }, select: { kocId: true, stars: true, tags: true, evaluatedAt: true } }) : [],
     kocIds.length ? db.kocReview.findMany({ where: { kocId: { in: kocIds } }, select: { kocId: true, verdict: true, brand: true, createdAt: true } }) : [],
     handles.length ? db.$queryRaw<{ handle: string; outcome: Outcome; updatedAt: Date }[]>`
-      select handle, outcome, "updatedAt" from "MatchCandidate" where outcome is not null and handle = any(${handles})` : [],
+      with o as materialized (select handle, outcome, "updatedAt" from "MatchCandidate" where outcome is not null)
+      select * from o where handle = any(${handles})` : [], // lọc dòng có kết quả trước (rất ít): 0,5 s → 0,16 s
   ]);
   const by = <T, K>(xs: T[], key: (x: T) => K) => { const m = new Map<K, T[]>(); for (const x of xs) m.set(key(x), [...(m.get(key(x)) ?? []), x]); return m; };
   const bk = by(bookings, (b) => b.h), jb = by(jobs, (j) => j.kocId), rt = by(ratings, (r) => r.kocId), rv = by(reviews, (r) => r.kocId), oc = by(outcomes, (o) => o.handle);
@@ -212,6 +214,12 @@ export function poolMinFollowers(rules: BrandRules, kls: string[]) {
   const mins = kls.map((kl) => rules.kl[kl]?.followersMin);
   return mins.length && mins.every((x) => x != null) ? Math.min(...(mins as number[])) : 0;
 }
+type Key = { platform: string; handle: string };
+/**
+ * ID kênh TikTok hợp lệ: 2–24 ký tự chữ thường, số, dấu chấm, gạch dưới. Danh bạ (từ Lark) có ~330 dòng ghi tên chiến dịch / CTV /
+ * kênh remix ("adpia t10", "ctv hạnh", "baniphar_official - remix") thay vì ID kênh: không đưa vào matching.
+ */
+export const validHandle = (platform: string, handle: string) => platform !== 'TikTok' || /^[a-z0-9._]{2,24}$/.test(handle);
 /** Từ khoá của đợt có trong tiêu đề / sản phẩm gắn của video nổi bật. */
 function keywordHits(w: WarehouseCreator, keywords: string[]) {
   if (!keywords.length || !Array.isArray(w.topVideos)) return [];
@@ -228,8 +236,8 @@ export async function loadSubjects(ctx: Context, handles?: string[]): Promise<Su
     ctx.channel === 'TikTok' ? [] : db.kocChannel.findMany({ where: { platform: { in: platforms }, ...onlyThese }, select: { platform: true, handle: true, koc: { select: KOC_SELECT } } }),
   ]);
   const dir = new Map<string, { platform: string; handle: string; koc: KocRow }>();
-  for (const k of kocs) dir.set(`${k.platform}|${k.handle}`, { platform: k.platform, handle: k.handle, koc: k });
-  for (const c of channels) if (!dir.has(`${c.platform}|${c.handle}`)) dir.set(`${c.platform}|${c.handle}`, { platform: c.platform, handle: c.handle, koc: c.koc });
+  for (const k of kocs) if (validHandle(k.platform, k.handle)) dir.set(`${k.platform}|${k.handle}`, { platform: k.platform, handle: k.handle, koc: k });
+  for (const c of channels) if (validHandle(c.platform, c.handle) && !dir.has(`${c.platform}|${c.handle}`)) dir.set(`${c.platform}|${c.handle}`, { platform: c.platform, handle: c.handle, koc: c.koc });
 
   // Creator trong kho: số liệu cho KOC Danh bạ + pool ngoài Danh bạ.
   const dirHandles = [...dir.values()].map((d) => d.handle);
@@ -240,19 +248,25 @@ export async function loadSubjects(ctx: Context, handles?: string[]): Promise<Su
     const cats = dwhNames(ctx.category); // tên ngành trong kho (TikTok + Shopee) của các ngành đợt chọn
     // Creator có video / sản phẩm gắn khớp từ khoá của đợt: thêm vào dù không đúng ngành (tối đa KW_CAP người, GMV cao trước).
     const kwPatterns = ctx.keywords.map((k) => `%${k}%`);
+    // Chọn (platform, handle) trước rồi lấy đủ cột theo khoá chính: quét bảng chỉ đọc cột hẹp (2,3 s → 0,5 s trên stg).
     const [pool, known, byKeyword] = await Promise.all([
-      db.$queryRaw<WarehouseCreator[]>`
-        select * from "WarehouseCreator" w where w.platform = any(${platforms}) and coalesce(w.followers, 0) >= ${minF}
+      db.$queryRaw<Key[]>`
+        select w.platform, w.handle from "WarehouseCreator" w where w.platform = any(${platforms}) and coalesce(w.followers, 0) >= ${minF}
           and (cardinality(${cats}::text[]) = 0 or w.categories is null or (
             select sum((e->>'share')::float) from jsonb_array_elements(w.categories) e where lower(e->>'name') = any(${cats}::text[])) * 100 >= ${ctx.rules.industryGmvMin})
         order by w.gmv desc nulls last, w.followers desc nulls last limit ${POOL_CAP}`,
       dirHandles.length ? db.warehouseCreator.findMany({ where: { platform: { in: platforms }, handle: { in: dirHandles } } }) : [],
-      kwPatterns.length ? db.$queryRaw<WarehouseCreator[]>`
-        select * from "WarehouseCreator" w where w.platform = any(${platforms}) and coalesce(w.followers, 0) >= ${minF}
-          and w."topVideos"::text ilike any(${kwPatterns}::text[])
+      // videoText: chữ thường tiêu đề + sản phẩm (ghi lúc đồng bộ kho); chưa có thì mới ép JSON sang text (7,6 s → 0,5 s).
+      kwPatterns.length ? db.$queryRaw<Key[]>`
+        select w.platform, w.handle from "WarehouseCreator" w where w.platform = any(${platforms}) and coalesce(w.followers, 0) >= ${minF}
+          and coalesce(w."videoText", lower(w."topVideos"::text)) like any(${kwPatterns}::text[])
         order by w.gmv desc nulls last, w.followers desc nulls last limit ${KW_CAP}` : [],
     ]);
-    wh = [...new Map([...pool, ...known, ...byKeyword].map((w) => [`${w.platform}|${w.handle}`, w])).values()];
+    const have = new Set(known.map((k) => `${k.platform}|${k.handle}`));
+    const more = [...new Map([...pool, ...byKeyword].map((w) => [`${w.platform}|${w.handle}`, w])).values()].filter((w) => !have.has(`${w.platform}|${w.handle}`));
+    const extra = more.length ? await db.warehouseCreator.findMany({ where: { platform: { in: platforms }, handle: { in: more.map((w) => w.handle) } } }) : [];
+    const want = new Set(more.map((w) => `${w.platform}|${w.handle}`));
+    wh = [...known, ...extra.filter((w) => want.has(`${w.platform}|${w.handle}`))];
   }
   const whBy = new Map(wh.map((w) => [`${w.platform}|${w.handle}`, w]));
   const keys = [...new Set([...dir.keys(), ...whBy.keys()])];
@@ -261,7 +275,8 @@ export async function loadSubjects(ctx: Context, handles?: string[]): Promise<Su
   const tiktok = keys.filter((k) => k.startsWith('TikTok|')).map((k) => k.slice(7));
   const [hist, sells] = await Promise.all([
     loadHistories([...new Set(keys.map(historyKey))], [...new Set([...dir.values()].map((d) => d.koc.id))]),
-    tiktok.length ? db.creatorMetric.findMany({ where: { source: 'videos', handle: { in: tiktok } }, select: { handle: true, m: true } }) : [],
+    // join thay "in (8 nghìn handle)": 5 s → 0,1 s
+    tiktok.length ? db.$queryRaw<{ handle: string; m: number[] }[]>`select c.handle, c.m from "CreatorMetric" c join (select distinct unnest(${tiktok}::text[]) x) u on c.handle = u.x where c.source = 'videos'` : [],
   ]);
   const sell = new Map(sells.map((x) => [x.handle, x.m]));
   return keys.map((key) => {

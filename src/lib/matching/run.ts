@@ -2,7 +2,7 @@
 // Lượt chạy giữ nguyên mọi thứ Booker đã nhập (kiểm tra nội dung, khai báo, điểm tay, ngoại lệ) và giai đoạn từ Shortlist trở đi.
 import { Prisma } from '@prisma/client';
 import { db } from '../db';
-import { buildContext, loadBrief, loadSubjects, type BriefFull } from './data';
+import { buildContext, loadBrief, loadSubjects, validHandle, type BriefFull } from './data';
 import { enoughData, evaluate, likeness, type Evaluation, type Finding, type Subject } from './engine';
 import { CONTENT_CHECKS, parseNeeds, type Declare, type Manual, type Stage } from './spec';
 
@@ -76,12 +76,18 @@ export async function runMatching(briefId: string): Promise<string> {
   // ponytail: 2 lô song song vì server DX có 2 CPU; tăng khi DB có thêm CPU.
   for (let i = 0; i < update.length; i += 1000) await Promise.all([bulkUpdate(update.slice(i, i + 500)), bulkUpdate(update.slice(i + 500, i + 1000))]);
   if (stale.length) {
-    await db.matchCandidate.updateMany({ where: { id: { in: stale } }, data: { stage: 'OUT', flags: [{ code: 'POOL', detail: 'Không còn trong dữ liệu lần chạy này (rời kho hoặc ngoài top GMV của kho)' }] } });
+    // ID kênh không phải tài khoản TikTok (tên chiến dịch / CTV ghi ở Lark): ghi rõ lý do, khác KOC rời kho.
+    const bad = new Set(existing.filter((c) => !validHandle(c.platform, c.handle)).map((c) => c.id));
+    const [junk, gone] = [stale.filter((x) => bad.has(x)), stale.filter((x) => !bad.has(x))];
+    if (junk.length) await db.matchCandidate.updateMany({ where: { id: { in: junk } }, data: { stage: 'OUT', flags: [{ code: 'POOL', detail: 'ID kênh ở Danh bạ không phải tài khoản TikTok (tên chiến dịch / CTV / kênh remix ghi ở Lark)' }] } });
+    if (gone.length) await db.matchCandidate.updateMany({ where: { id: { in: gone } }, data: { stage: 'OUT', flags: [{ code: 'POOL', detail: 'Không còn trong dữ liệu lần chạy này (rời kho hoặc ngoài top GMV của kho)' }] } });
     out += stale.length;
   }
   if (!brief.ranAt) await migrateDecisions(briefId);
   const fmt = (x: number) => x.toLocaleString('vi-VN');
-  const note = `Tìm được ${fmt(pool + ko + out)} KOC (${fmt(fromWarehouse)} ngoài Danh bạ): ${fmt(pool)} đang xét, ${fmt(ko)} hệ thống loại, ${fmt(out)} không khớp ngành / cấp KOC`;
+  // "Tìm được" chỉ đếm KOC của lần này; KOC đã qua bước 3 (đã chọn trở đi) giữ trạng thái, dòng cũ không còn trong kết quả ghi riêng.
+  const later = subjects.length - pool - ko - (out - stale.length);
+  const note = `Tìm được ${fmt(subjects.length)} KOC (${fmt(fromWarehouse)} ngoài Danh bạ): ${fmt(pool)} đang xét, ${later ? `${fmt(later)} đã chọn / loại tay, ` : ''}${fmt(ko)} hệ thống loại, ${fmt(out - stale.length)} không khớp ngành / cấp KOC${stale.length ? `; ${fmt(stale.length)} KOC lần trước không còn trong kết quả` : ''}`;
   await db.matchBrief.update({ where: { id: briefId }, data: { ranAt: new Date(), runNote: note } });
   console.log(`[matching] ${briefId}: nạp ${(t1 - t0) / 1000}s, chấm ${(t2 - t1) / 1000}s, ghi ${(Date.now() - t2) / 1000}s (${create.length} mới, ${update.length} cập nhật)`);
   return note;

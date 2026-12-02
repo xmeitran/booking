@@ -104,6 +104,7 @@ export function toCreator(r: Row, syncedAt: Date) {
     brandCount: int(r.brand_collaboration_count), brands: brandNames(r.partnered_brands), products: int(r.promoted_product_num),
     castFee: int(r.cast_fee) || null, fulfillment: n(r.fulfillment) || null, mcn: (r.mcn as string) || null,
     topVideos: vids.length ? vids.map((v) => ({ title: String(v[1] ?? ''), url: videoUrl(handle, v[2]), views: int(v[3]), likes: int(v[4]), date: (v[5] as string)?.slice(0, 10) || null, products: (v[6] as string) || null })) : null,
+    videoText: vids.map((v) => `${v[1] ?? ''} ${v[6] ?? ''}`).join(' ').trim().toLowerCase() || null,
     sourceAt: r.source_at && !String(r.source_at).startsWith('1970') ? new Date(`${String(r.source_at).replace(' ', 'T')}Z`).toISOString() : null,
     syncedAt: syncedAt.toISOString(),
   };

@@ -127,23 +127,26 @@ type Opt = { v: string; n: number };
 /** Lựa chọn có trong đợt (ngành bán chính, tỉnh, tệp kênh, cấp KL, lý do loại) kèm số KOC, và độ phủ số liệu. */
 async function poolFacts(briefId: string) {
   const [opts, cov, target] = await Promise.all([
+    // Một lượt đọc: cột data (JSON lớn) chỉ giải nén một lần mỗi dòng (CTE materialized), các nhóm đếm bằng grouping sets.
+    // Trước đây 5 câu union + 1 câu độ phủ giải nén data ~13 lần mỗi dòng (~0,9 s với đợt 8 nghìn KOC).
     db.$queryRaw<{ k: string; v: string; n: number }[]>`
+      with c as materialized (select data->'metrics' m, data->>'niche' niche, kl, stage, "rejectCode", knockouts->0->>'code' ko from "MatchCandidate" where "briefId" = ${briefId}),
+      g as (select m->'categories'->0->>'name' cat, m->'locations'->0->>'name' loc, niche, coalesce(kl, 'none') klv,
+              case when stage in ('KO', 'OUT', 'REJECTED') then coalesce("rejectCode", ko, case when stage = 'OUT' then 'POOL' end) end code from c)
       select k, v, n from (
-        select 'cat' k, data->'metrics'->'categories'->0->>'name' v, count(*)::int n from "MatchCandidate" where "briefId" = ${briefId} group by 2
-        union all select 'loc', data->'metrics'->'locations'->0->>'name', count(*)::int from "MatchCandidate" where "briefId" = ${briefId} group by 2
-        union all select 'niche', data->>'niche', count(*)::int from "MatchCandidate" where "briefId" = ${briefId} group by 2
-        union all select 'kl', coalesce(kl, 'none'), count(*)::int from "MatchCandidate" where "briefId" = ${briefId} group by 2
-        union all select 'code', coalesce("rejectCode", knockouts->0->>'code', case when stage = 'OUT' then 'POOL' end), count(*)::int from "MatchCandidate"
-          where "briefId" = ${briefId} and stage in ('KO', 'OUT', 'REJECTED') group by 2
+        select case when grouping(cat) = 0 then 'cat' when grouping(loc) = 0 then 'loc' when grouping(niche) = 0 then 'niche' when grouping(klv) = 0 then 'kl' else 'code' end k,
+          coalesce(cat, loc, niche, klv, code) v, count(*)::int n
+        from g group by grouping sets ((cat), (loc), (niche), (klv), (code))
       ) x where v is not null and v <> '' order by n desc`,
     db.$queryRaw<{ n: number; fol: number; view: number; er: number; gmv: number; aud: number; cat: number; price: number; ctr: number }[]>`
+      with c as materialized (select data->'metrics' m, data->>'price' price from "MatchCandidate" where "briefId" = ${briefId})
       select count(*)::int n,
-        count(*) filter (where data->'metrics'->>'followers' is not null)::int fol, count(*) filter (where data->'metrics'->>'medianViews' is not null)::int view,
-        count(*) filter (where data->'metrics'->>'er' is not null)::int er, count(*) filter (where (data->'metrics'->>'gmv')::float > 0)::int gmv,
-        count(*) filter (where jsonb_typeof(data->'metrics'->'ages') = 'object' or data->'metrics'->>'female' is not null)::int aud,
-        count(*) filter (where jsonb_typeof(data->'metrics'->'categories') = 'array')::int cat, count(*) filter (where data->>'price' is not null)::int price,
-        count(*) filter (where data->'metrics'->>'ctr' is not null)::int ctr
-      from "MatchCandidate" where "briefId" = ${briefId}`,
+        count(*) filter (where m->>'followers' is not null)::int fol, count(*) filter (where m->>'medianViews' is not null)::int view,
+        count(*) filter (where m->>'er' is not null)::int er, count(*) filter (where (m->>'gmv')::float > 0)::int gmv,
+        count(*) filter (where jsonb_typeof(m->'ages') = 'object' or m->>'female' is not null)::int aud,
+        count(*) filter (where jsonb_typeof(m->'categories') = 'array')::int cat, count(*) filter (where price is not null)::int price,
+        count(*) filter (where m->>'ctr' is not null)::int ctr
+      from c`,
     db.matchBrief.findUnique({ where: { id: briefId }, select: { ctrTarget: true, crTarget: true, includeHandles: true, slots: true } }),
   ]);
   const by = (k: string): Opt[] => opts.filter((o) => o.k === k).slice(0, 40).map(({ v, n }) => ({ v, n }));

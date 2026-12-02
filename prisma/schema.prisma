@@ -397,6 +397,7 @@ model WarehouseCreator {
   fulfillment Float?    // score: điểm hoàn thành hợp tác 90 ngày
   mcn         String?
   topVideos   Json?     // [{ title, url, views, likes, date, products }]
+  videoText   String?   // tiêu đề + sản phẩm gắn của topVideos, chữ thường: tìm từ khoá đợt (like) thay vì ép JSON sang text
   sourceAt    DateTime? // last_synced_at bên kho
   syncedAt    DateTime  @default(now())
 
