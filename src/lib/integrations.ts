@@ -73,13 +73,12 @@ export const INTEGRATIONS: Integration[] = [
     id: 'warehouse', code: 'DWH', name: 'Kho dữ liệu UpBase',
     what: 'Số liệu creator TikTok (follower, view, GMV, tệp follower, đơn của shop UpBase) cho Creator matching, trang creator và tab Dữ liệu.',
     todo: [
-      'Nên xin team Data một tài khoản Metabase riêng cho Booking Hub, để khi tài khoản DX đổi mật khẩu thì số liệu không dừng cập nhật.',
+      'Nên xin team Data một tài khoản ClickHouse riêng (chỉ đọc) cho Booking Hub, để khi tài khoản DX đổi mật khẩu thì số liệu không dừng cập nhật.',
     ],
     items: [
-      { key: 'METABASE_URL', label: 'URL Metabase', hint: 'https://metabase.upbase.asia' },
-      { key: 'METABASE_USER', label: 'Email đăng nhập Metabase' },
-      { key: 'METABASE_PASSWORD', label: 'Mật khẩu Metabase', secret: true },
-      { key: 'METABASE_DATABASE_ID', label: 'ID database ClickHouse trong Metabase', hint: 'Trống = 2 (database "clickhouse")', optional: true },
+      { key: 'CLICKHOUSE_URL', label: 'Địa chỉ ClickHouse (HTTP)', hint: 'http://210.211.125.40:8123' },
+      { key: 'CLICKHOUSE_USER', label: 'Tài khoản ClickHouse' },
+      { key: 'CLICKHOUSE_PASSWORD', label: 'Mật khẩu ClickHouse', secret: true },
     ],
   },
   {

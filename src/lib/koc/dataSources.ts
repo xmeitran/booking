@@ -1,5 +1,5 @@
 // Tab Dữ liệu: mỗi nguồn có bao nhiêu creator, bao nhiêu KOL trong Danh bạ có mặt, và số liệu hiệu quả của họ.
-// Nguồn TikTok đọc từ kho dữ liệu UpBase (ClickHouse qua Metabase, src/lib/warehouse/query.ts): đơn affiliate, video,
+// Nguồn TikTok đọc từ kho dữ liệu UpBase (ClickHouse, src/lib/warehouse/query.ts): đơn affiliate, video,
 // phiên LIVE của các shop UpBase quản lý, và hồ sơ creator (bảng WarehouseCreator, đồng bộ mỗi sáng). Bảng video ~42 triệu
 // dòng (~30 giây một lượt gộp) nên job data-sources (6 giờ / lần hoặc nút Làm mới) gộp sẵn mọi creator × shop vào
 // CreatorMetric (mọi creator, không chỉ Danh bạ) và SourceCache (theo shop, top creator từng shop); trang chỉ đọc DB.
@@ -13,7 +13,7 @@ import { warehouseQuery } from '../warehouse/query';
 // agg 'max': khi gộp nhiều shop / nhiều creator thì lấy số lớn nhất thay vì cộng (follower, view trung bình...).
 export type Metric = { label: string; hint?: string; money?: boolean; agg?: 'max' }; // hint: cách tính, hiện cho người xem
 // Bảng trong kho: table (upbase_prod), user = cột username creator, date = cột ngày, m = biểu thức gộp theo thứ tự metrics.
-// parts: chia truy vấn theo creator để mỗi phần chạy dưới ~60 giây (proxy trước Metabase trả 504 nếu lâu hơn) và giữ bộ nhớ thấp.
+// parts: chia truy vấn theo creator để mỗi phần chạy ngắn và giữ bộ nhớ thấp.
 type Wh = { table: string; user: string; date: string; where?: string; m: string[]; parts?: number };
 // shop: tách hiệu quả creator theo shop / brand. field chỉ dùng cho Lark (cột brand của Booking).
 export type Source = {
@@ -108,7 +108,6 @@ export const sourceOf = (key: string) => [LARK, MARKET, ...WAREHOUSE].find((s) =
 
 const TOP = 200; // top creator mỗi shop tính sẵn
 const SHOPS_KEPT = 20; // mỗi creator giữ 20 shop lớn nhất
-const METABASE_MAX = 1_048_575; // Metabase cắt kết quả export ở số dòng này
 const zeros = (s: Source) => s.metrics.map(() => 0);
 export const mergeMetrics = (s: Source, a: number[], b: number[]) => a.map((v, i) => (s.metrics[i].agg === 'max' ? Math.max(v, b[i]) : v + b[i]));
 
@@ -147,7 +146,7 @@ async function refreshSource(s: Source, ours: Set<string>): Promise<SourceStats>
   for (let part = 0; part < (s.wh!.parts ?? 1); part++) {
     const creators = new Map<string, { m: number[]; shops: ShopRow[] }>();
     const fresh: { key: string; handle: string; m: number[] }[] = [];
-    // Proxy trước Metabase trả 504 khi kho bận (> ~60 giây). Chưa nhận dòng nào thì chờ 60 giây chạy lại phần đó, tối đa 3 lần.
+    // Kho bận (quá giờ) khi chưa nhận dòng nào thì chờ 60 giây chạy lại phần đó, tối đa 3 lần.
     for (let attempt = 1; ; attempt++) {
       try {
         for await (const r of warehouseQuery(pairsSql(s.wh!, n, part))) {
@@ -172,7 +171,6 @@ async function refreshSource(s: Source, ours: Set<string>): Promise<SourceStats>
         await new Promise((r) => setTimeout(r, 60_000));
       }
     }
-    if (fresh.length >= METABASE_MAX) throw new Error(`Bảng ${s.name} vượt ${METABASE_MAX.toLocaleString('vi-VN')} dòng creator × shop một lượt (giới hạn Metabase): tăng parts`);
     for (const c of creators.values()) c.shops = c.shops.sort(byM0).slice(0, SHOPS_KEPT);
     for (const f of fresh) shops.get(f.key)!.top.push({ handle: f.handle, m: f.m, shops: creators.get(f.handle)!.shops });
     for (const sh of shops.values()) sh.top = sh.top.sort(byM0).slice(0, TOP);
@@ -211,7 +209,7 @@ export async function refreshDataSources() {
     try {
       data[s.key] = await refreshSource(s, ours);
     } catch (e) {
-      // Lỗi (thường là kho bận, Metabase cắt sau 60 giây): bảng vẫn còn số lượt trước thì giữ, chỉ ghi chú lỗi.
+      // Lỗi (thường là kho bận): bảng vẫn còn số lượt trước thì giữ, chỉ ghi chú lỗi.
       const msg = (e instanceof Error ? e.message : String(e)).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
       const p = prev[s.key];
       data[s.key] = p && !('error' in p) ? { ...p, lastError: `${new Date().toISOString()} ${msg}` } : { error: msg };

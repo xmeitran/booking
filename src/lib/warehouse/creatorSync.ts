@@ -1,6 +1,6 @@
 // Đồng bộ số liệu creator từ kho dữ liệu UpBase (ClickHouse, bảng kol-connector connector_creator_public_* trong
 // upbase_prod) vào bảng WarehouseCreator: pool "Marketplace" ở bước 2 của Creator matching và nguồn số liệu cho KOC Danh bạ
-// cùng handle. Đọc kho qua Metabase của DX (SQL native trên database "clickhouse"), vì ClickHouse chỉ mở trong VPN.
+// cùng handle. Đọc thẳng ClickHouse (src/lib/warehouse/query.ts).
 // Bảng PeerDB (ReplacingMergeTree): đọc FINAL, bỏ dòng _peerdb_is_deleted = 1 và dòng xoá mềm (deleted_at khác 1970-01-01).
 // Cấu hình ở Phân quyền → Tích hợp → Kho dữ liệu; thiếu thì job không chạy và phần giao diện liên quan không hiện.
 import { db } from '../db';
@@ -38,7 +38,7 @@ SELECT ch.channel_code AS channel_code, ch.handle AS handle, ch.nickname AS nick
        toFloat64(p.age_35_44_follower_rate) AS a3, toFloat64(p.age_45_54_follower_rate) AS a4, toFloat64(p.age_55_plus_follower_rate) AS a5,
        p.follower_state_location, p.brand_collaboration_count, p.partnered_brands, p.promoted_product_num,
        p.avg_ec_live_view_count, p.content_gmv_distribution, toFloat64(p.follower_gender_male) AS male,
-       toJSONString(cat.cats) AS cats, toJSONString(top.vids) AS vids -- Metabase không trả được mảng tuple, đổi sẵn sang JSON
+       toJSONString(cat.cats) AS cats, toJSONString(top.vids) AS vids -- mảng tuple đổi sẵn sang chuỗi JSON (toCreator đọc bằng json())
 FROM ch LEFT JOIN p ON p.creator_channel_id = ch.id LEFT JOIN cat ON cat.cid = ch.id LEFT JOIN top ON top.cid = ch.id
 SETTINGS join_use_nulls = 1`;
 

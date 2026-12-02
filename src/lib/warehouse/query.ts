@@ -1,48 +1,33 @@
-// Đọc kho dữ liệu UpBase (ClickHouse) qua Metabase của DX: ClickHouse chỉ mở trong VPN, Metabase mở ra internet và chạy được
-// SQL native trên database "clickhouse". Cấu hình ở Phân quyền → Tích hợp → Kho dữ liệu. Tên bảng phải ghi kèm database
-// (upbase_prod.…, dbt_prod.…); cột mảng / tuple phải đổi sang chuỗi (toJSONString) vì Metabase không trả được.
-import { cfg, requireCfg } from '../integrations';
+// Đọc kho dữ liệu UpBase (ClickHouse) thẳng qua cổng HTTP. Server DX tới được http://210.211.125.40:8123 không cần VPN
+// (192.168.2.26 trong "Hướng dẫn truy cập DWH" chỉ mở trong VPN). Cấu hình ở Phân quyền → Tích hợp → Kho dữ liệu.
+// Chỉ chạy SELECT (quy định của team Data). Tên bảng ghi kèm database (upbase_prod.…, dbt_prod.…).
+import { requireCfg } from '../integrations';
 
 export type Row = Record<string, unknown>;
 
-const mbError = (t: string) => { try { const j = JSON.parse(t); return String(j.error ?? j.via?.[0]?.error ?? j.message ?? t); } catch { return t; } };
-
-// Phiên Metabase dùng lại giữa các truy vấn (trang creator hỏi kho mỗi lần mở); hết hạn / bị thu hồi (401) thì đăng nhập lại.
-let session: { base: string; id: string } | null = null;
-async function login(base: string, user: string, password: string) {
-  const res = await fetch(`${base}/api/session`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store', body: JSON.stringify({ username: user, password }),
-  });
-  if (!res.ok) throw new Error(`Metabase đăng nhập lỗi ${res.status}: ${mbError(await res.text()).slice(0, 200)}`);
-  return ((await res.json()) as { id: string }).id;
-}
-
-/** Chạy SQL native qua Metabase. Dùng API export JSON: không bị giới hạn 2.000 dòng như /api/dataset, và Metabase ghi mỗi dòng
- *  kết quả trên một dòng văn bản ("[", "{…},", …, "]") nên đọc theo luồng, không phải giữ cả trăm MB trong bộ nhớ. */
+/** Chạy SQL, trả từng dòng theo luồng (JSONEachRow: mỗi dòng kết quả một object JSON), không giữ cả kết quả trong bộ nhớ. */
 export async function* warehouseQuery(sql: string): AsyncGenerator<Row> {
-  const c = await requireCfg('warehouse', 'METABASE_URL', 'METABASE_USER', 'METABASE_PASSWORD');
-  const base = c.METABASE_URL.replace(/\/+$/, '');
-  const q = { database: Number(await cfg('METABASE_DATABASE_ID')) || 2, type: 'native', native: { query: sql } };
-  let res: Response | null = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (!session || session.base !== base) session = { base, id: await login(base, c.METABASE_USER, c.METABASE_PASSWORD) };
-    res = await fetch(`${base}/api/dataset/json`, {
-      method: 'POST', headers: { 'X-Metabase-Session': session.id }, body: new URLSearchParams({ query: JSON.stringify(q), format_rows: 'false' }), cache: 'no-store',
-    });
-    if (res.status !== 401) break;
-    session = null;
-  }
-  if (!res!.ok || !res!.body) throw new Error(`Metabase ${res!.status}: ${mbError(await res!.text()).slice(0, 300)}`);
+  const c = await requireCfg('warehouse', 'CLICKHOUSE_URL', 'CLICKHOUSE_USER', 'CLICKHOUSE_PASSWORD');
+  const url = new URL(c.CLICKHOUSE_URL);
+  url.searchParams.set('default_format', 'JSONEachRow');
+  url.searchParams.set('output_format_json_quote_64bit_integers', '0'); // UInt64 ra số, không ra chuỗi
+  const res = await fetch(url, {
+    method: 'POST', body: sql, cache: 'no-store',
+    headers: { 'X-ClickHouse-User': c.CLICKHOUSE_USER, 'X-ClickHouse-Key': c.CLICKHOUSE_PASSWORD },
+  });
+  if (!res.ok || !res.body) throw new Error(`ClickHouse ${res.status}: ${(await res.text()).trim().slice(0, 300)}`);
   const decoder = new TextDecoder();
   let buf = '';
+  // Lỗi giữa chừng (hết bộ nhớ, quá giờ…): ClickHouse ghi thêm một dòng "Code: …" hoặc {"exception": …} sau các dòng đã gửi.
   const parse = (line: string) => {
-    const t = line.trim().replace(/,$/, '');
-    if (!t || t === '[' || t === ']') return null;
-    const r = JSON.parse(t) as Row;
-    if (Object.keys(r).length <= 3 && 'error' in r) throw new Error(`Metabase: ${String(r.error).slice(0, 300)}`); // lỗi giữa chừng (dòng chỉ có error / status)
+    const t = line.trim();
+    if (!t) return null;
+    let r: Row;
+    try { r = JSON.parse(t) as Row; } catch { throw new Error(`ClickHouse: ${t.slice(0, 300)}`); }
+    if ('exception' in r && Object.keys(r).length === 1) throw new Error(`ClickHouse: ${String(r.exception).slice(0, 300)}`);
     return r;
   };
-  for await (const chunk of res!.body as unknown as AsyncIterable<Uint8Array>) {
+  for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
     buf += decoder.decode(chunk, { stream: true });
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
@@ -51,6 +36,6 @@ export async function* warehouseQuery(sql: string): AsyncGenerator<Row> {
       if (r) yield r;
     }
   }
-  const r = parse(buf);
+  const r = parse(buf + decoder.decode());
   if (r) yield r;
 }

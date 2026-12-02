@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { toCreator } from './creatorSync';
 
-test('dòng kho (qua Metabase) → WarehouseCreator: % về 0..1, GMV ẩn lấy trung điểm, top video', () => {
+test('dòng kho → WarehouseCreator: % về 0..1, GMV ẩn lấy trung điểm, top video', () => {
   const at = new Date('2026-11-26T00:00:00Z');
   const c = toCreator({
     channel_code: 'tiktok', handle: '@Abc.Shop', nickname: 'ABC', follower_count: 120000, avg_video_play_count: 15000, video_engagement_rate: '5.23',

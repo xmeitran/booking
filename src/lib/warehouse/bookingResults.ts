@@ -10,7 +10,7 @@ export type DwhResult = { views: number; gmv: number; orders: number; items?: nu
 export type AirResult = { views: number | null; gmv: number | null; orders: number | null; src: 'TikTok' | 'Lark'; days?: number };
 
 const DAY = 86_400_000;
-const PARTS = 3; // bảng video ~66 triệu dòng: chia để mỗi phần dưới ~60 giây (proxy trước Metabase trả 504)
+const PARTS = 3; // bảng video ~66 triệu dòng: chia theo mã video để mỗi phần chạy ngắn
 const num = (v: unknown) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 
 /** View, GMV, đơn 30 ngày sau air: số TikTok (DWH) khi tìm được video trong kho, không thì số team điền trên Lark. */
@@ -28,7 +28,7 @@ export const videoIds = (link: string | null) => [...new Set([...(link ?? '').ma
 /** Ngày (giờ Việt Nam) dạng YYYY-MM-DD. */
 const vnDay = (d: Date) => new Date(+d + 7 * 3600_000).toISOString().slice(0, 10);
 
-/** Chạy truy vấn kho; 504 khi chưa nhận dòng nào thì chờ 60 giây chạy lại, tối đa 3 lần. */
+/** Chạy truy vấn kho; lỗi quá giờ khi chưa nhận dòng nào thì chờ 60 giây chạy lại, tối đa 3 lần. */
 async function each(sql: string, fn: (r: Row) => void) {
   for (let attempt = 1; ; attempt++) {
     let got = 0;
