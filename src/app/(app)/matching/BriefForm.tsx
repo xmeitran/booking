@@ -81,7 +81,7 @@ export function BriefForm({ brief, brands, products, planSlots, inherit, cancel 
           </Two>
         </Col>
 
-        <Col title="Cần bao nhiêu KOC & ngân sách" tip='Có điền số KOC thì hệ thống chỉ tìm KOC đúng các cấp này. Giá KOC báo vượt "≈ mỗi KOC" của cấp đó sẽ được cảnh báo ở bước 4.'>
+        <Col title="Cần bao nhiêu KOC & ngân sách" tip='Số KOC cần book theo từng cấp. Cấp (KL) của mỗi KOC lấy từ cột KL ở booking gần nhất của KOC trên Lark Base; KOC ngoài Danh bạ chưa có cấp. Có điền số KOC thì hệ thống bỏ KOC thuộc cấp khác. Giá KOC báo vượt "≈ mỗi KOC" của cấp đó sẽ được cảnh báo ở bước 4.'>
           <SlotBudget initial={Object.fromEntries(slots.map((s) => [s.kl, { count: s.count, budget: s.budget }]))} fromPlan={!own.length && !!planSlots?.length} oldBudget={brief?.budget ?? null} />
           <div>
             <h4 className="mb-1.5 flex items-center text-xs font-semibold text-ink-2">Mục tiêu sau air <span className="ml-1 font-normal text-ink-3">(không bắt buộc)</span>

@@ -153,9 +153,9 @@ async function poolFacts(briefId: string) {
   return { cat: by('cat'), loc: by('loc'), niche: by('niche'), kl: by('kl'), code: by('code'), cov: cov[0], target };
 }
 
-function Chip({ href, on, n, children }: { href: string; on: boolean; n?: number; children: React.ReactNode }) {
+function Chip({ href, on, n, title, children }: { href: string; on: boolean; n?: number; title?: string; children: React.ReactNode }) {
   return (
-    <Link href={href} scroll={false} className={`inline-flex h-7 items-center gap-1 rounded-md border px-2.5 text-xs whitespace-nowrap ${on ? 'border-accent bg-accent text-surface' : 'border-line bg-surface text-ink-2 hover:border-accent'}`}>
+    <Link href={href} scroll={false} title={title} className={`inline-flex h-7 items-center gap-1 rounded-md border px-2.5 text-xs whitespace-nowrap ${on ? 'border-accent bg-accent text-surface' : 'border-line bg-surface text-ink-2 hover:border-accent'}`}>
       {children}{n != null && <span className={on ? 'text-surface/80' : 'text-ink-3'}>{fmtNum(n)}</span>}
     </Link>
   );
@@ -163,7 +163,7 @@ function Chip({ href, on, n, children }: { href: string; on: boolean; n?: number
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-wrap items-center gap-1.5 py-1">
-      <span className="w-32 shrink-0 text-xs text-ink-3" title={hint}>{label}</span>
+      <span className={`w-32 shrink-0 text-xs text-ink-3 ${hint ? 'cursor-help' : ''}`} title={hint}>{label}{hint ? '\u00a0ⓘ' : ''}</span>
       {children}
     </div>
   );
@@ -199,7 +199,9 @@ export async function FilterBar({ briefId, f, step }: { briefId: string; f: Filt
   const ctrT = asPct(facts.target?.ctrTarget), crT = asPct(facts.target?.crTarget);
   // Cấp đợt cần book (bước 1) tách khỏi cấp không cần: KOC cấp không cần đã bị bỏ ở bước 2 nhưng vẫn đếm trong danh sách.
   const klN = (k: string) => facts.kl.find((o) => o.v === k)?.n ?? 0;
-  const need = new Set(parseSlots(facts.target?.slots).map((s) => s.kl));
+  const slots = parseSlots(facts.target?.slots);
+  const need = new Set(slots.map((s) => s.kl));
+  const needN = (k: string) => slots.filter((s) => s.kl === k).reduce((x, s) => x + s.count, 0);
   const odd = facts.kl.map((o) => o.v).filter((v) => v !== 'none' && !(KL_LEVELS as readonly string[]).includes(v)); // VD "TAP UpAffiliate" ghi ở Lark
   const klNeed = need.size ? KL_LEVELS.filter((k) => need.has(k)) : [...KL_LEVELS.filter((k) => klN(k) > 0), ...odd];
   const klSkip = need.size ? [...KL_LEVELS.filter((k) => !need.has(k) && klN(k) > 0), ...odd] : [];
@@ -285,10 +287,14 @@ export async function FilterBar({ briefId, f, step }: { briefId: string; f: Filt
 
           <div>
             <h4 className="mt-2 text-xs font-semibold text-ink-2">Hồ sơ KOC</h4>
-            <Field label="Cấp KOC">
+            <Field label="Cấp KOC (Lark)" hint="Cấp KL lấy từ cột KL của booking gần nhất của KOC trên Lark Base. Số trên nút = số KOC cấp đó trong danh sách đợt; &quot;cần&quot; = số KOC cần book ở bước 1.">
               <Chip href={h({ kl: '' })} on={!f.kl}>Mọi cấp</Chip>
-              {klNeed.map((k) => <Chip key={k} href={h({ kl: k })} on={f.kl === k} n={klN(k)}>{k}</Chip>)}
-              <Chip href={h({ kl: 'none' })} on={f.kl === 'none'} n={klN('none')}>Chưa có KL</Chip>
+              {klNeed.map((k) => (
+                <Chip key={k} href={h({ kl: k })} on={f.kl === k} n={klN(k)} title={`${fmtNum(klN(k))} KOC cấp ${k} trong danh sách${needN(k) ? `, cần book ${needN(k)}` : ''}`}>
+                  {k}{needN(k) ? <span className={f.kl === k ? 'text-surface/80' : 'text-ink-3'}>(cần {needN(k)})</span> : null}
+                </Chip>
+              ))}
+              <Chip href={h({ kl: 'none' })} on={f.kl === 'none'} n={klN('none')} title="KOC ngoài Danh bạ (chỉ có trong kho dữ liệu) hoặc trong Danh bạ nhưng chưa có booking nào ghi KL trên Lark">Chưa có KL</Chip>
             </Field>
             {klSkip.length > 0 && (
               <Field label="Cấp không cần book" hint="Đợt không cần các cấp này: KOC đã bị bỏ (mục Không khớp yêu cầu), vẫn giữ trong danh sách và xếp cuối">
